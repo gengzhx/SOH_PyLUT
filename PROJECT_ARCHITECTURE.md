@@ -2,36 +2,81 @@
 
 ## 1. 文档范围与当前状态
 
-本文记录 SOH_PyLUT 的项目目标、业务流程、组件协作和关键设计决策。
-模板框架的公共主干、依赖方向和扩展边界见 [ARCHITECTURE.md](ARCHITECTURE.md)，不在本文重复定义。
+本文记录 SOH_PyLUT 的项目目标、目标文件架构、业务数据流、组件协作和关键设计决策，
+作为后续数据处理、模型复现、压缩、后校准和论文实验开发的架构参考。
+公共训练主干、框架接口和扩展约定见 [ARCHITECTURE.md](ARCHITECTURE.md)，不在本文重复定义。
 
-当前仓库已使用 `soh-pylut` 项目名和 `soh_pylut` Python 包名，
-源码与配置仍以模板提供的 synthetic 回归示例为主。
-具体业务目标、真实数据的输入输出语义和项目验收标准尚未在现有源码与配置中确定。
-下文描述可以从当前实现确认的示例结构，不将其视为已确定的业务方案或已通过的项目验证。
+当前源码与配置仍以 synthetic 回归示例为主。本文采用的 SOH 目标架构尚未整体实现，
+目录树中的新增目录、模块、配置和导出格式均为规划，不代表文件已经存在或验证已经通过。
+按实际开发需要逐步创建文件，不预先填充空目录、空组件或占位文档。
 
-本项目维护一份本文档；模型变体和训练配方共用总体架构，
-不因增加一个组件或一组配置就新建总体架构文档。
-具体组件说明通过 [模块与组件文档索引](docs/Completed_Module.md) 查阅。
+| 范围 | 当前可确认的实现 | 目标设计 |
+| --- | --- | --- |
+| 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
+| 数据与模型 | `SyntheticAdapter`、通用数据组件、`MLPRegressor` 和监督 Task | 接入四源 SOH 数据、基础模型、物理训练及压缩表示 |
+| 阶段处理 | 尚未建立下文所述 `workflows/` | 在包外组织项目阶段入口，调用包内能力 |
+| 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
+
+实现存在不等于所有配置组合均已通过验证，框架支持范围以
+[模块与组件文档索引](docs/Completed_Module.md) 中的正文和实际源码为准。
+本项目只维护一份总体架构文档，不因模型变体、实验代次或训练配方增加另一份总体架构。
 
 ## 2. 项目目标与边界
 
-当前示例使用合成特征预测单个连续目标，用于提供数据构建、训练、搜索和实验编排的接入样例。
-输入特征及目标由 `SyntheticAdapter` 生成，不具有已确认的真实业务含义。
-示例配置包含回归损失及 MAE、RMSE 指标，但这些设置不等同于具体项目的评估协议。
+项目面向锂离子电池健康状态（SOH）估计，覆盖以下五个相互衔接的业务阶段。
+阶段编号只用于说明开发依赖，不作为源码、类、配置或资产的命名空间。
 
-项目需求明确后，应在本文补充：
+| 阶段 | 能力范围 | 主要交付 |
+| --- | --- | --- |
+| 0 数据处理与创建 | XJTU、TJU、MIT、HUST 数据清洗、统一字段、固定划分和数据版本构建 | `data/processed/` 下可用于训练的数据集 |
+| 1 基础模型复现 | 先接入 MLP、PINN、PIKAN，再补齐 CNN、KAN、Transformer | 基础模型、训练配方和复现评价数据 |
+| 2 压缩方法复现 | 结构化剪枝、剪枝前后评价、微调、LUT 构建和量化 | 紧凑模型、LUT、量化表示及成本数据 |
+| 3 后校准训练复现 | 数据与物理后校准、标签预算和少电池场景 | 后校准模型资产和恢复效果数据 |
+| 4 论文实验复现 | 对比、消融、负对照、机制、动力学与统计分析 | 论文数据、图表和分析说明 |
 
-- 问题定义：业务或研究问题、任务类型和预期交付形式。
-- 输入与输出：真实数据来源、样本语义、预测目标及关键约束。
-- 范围与非目标：项目负责和不负责的能力，以及适用假设。
-- 验收依据：评价指标、数据划分协议和支持目标达成的验证证据。
+行为复现以本地 PhyLUT-SOH 参考项目的 R32 路线实现为依据，
+但项目文件结构按稳定职责、算法和实验目的命名，不携带路线或历史产物编号。
+参考实现的版本、许可、实际采用内容和本地差异应在采用时登记，导航约定见
+[reference_code/INDEX.md](reference_code/INDEX.md)。参考项目不是运行依赖，其历史结果不能代替本项目验证。
 
-训练参数的实际取值由配置维护，本文不另行保存整套参数副本。
+目标主输入为 16 个健康特征与一个循环坐标，预测目标为 SOH；
+常规批输入拟为 `[B, 17]`，预测与标签拟为 `[B, 1]`。
+物理训练另需同电池相邻循环对和原始循环坐标，完整生命周期评价另需轨迹视图。
+具体字段、dtype、SOH 换算、循环语义及数据协议在数据组件实现时明确，不把模板示例当作业务契约。
+
+四源数据准备不自动意味着执行四数据集与全部模型、压缩因素的笛卡尔积。
+各源清洗规则、训练范围、实验预算和部署目标由对应配置与任务需求明确。
+参考路径以已提取特征的 CSV 为输入；若扩展到原始充放电曲线的特征提取，应显式定义该数据构建环节。
+参数实际取值以配置为准，本文不复制维护整套训练参数或实验矩阵。
 
 ## 3. 总体架构与数据流
 
-当前 synthetic 示例的组件连接如下：
+项目采用“包内实现能力、包外组织阶段、训练数据独立保存、论文数据与资产分类归档”的组织方式。
+
+```text
+外部输入 data/raw/ + 数据构建配置
+    → workflows/data_preparation/ 调用 data_build/
+    → data/processed/<version>/
+
+训练数据版本 + 配置 + 可选上游模型资产
+    → workflows/ 或现有 CLI
+    → run_train / run_hpo / run_experiment
+    → DataModule / Model / Task
+    → runs/ 中的训练现场与结果
+
+基础或压缩模型资产 + 配置 + 指定训练数据视图
+    → workflows/compression/ 调用 compression/ 和 modeling/
+    → runs/ 中的转换结果
+    → 显式导出至 record/artifacts/
+
+冻结模型资产 + 指定评价数据与协议
+    → workflows/evaluation/ 调用 evaluation/
+    → runs/ 中的评价记录
+    → 显式导出论文数据至 record/data/
+    → workflows/paper/ 生成 record/draw/ 图表和 record/note/ 分析
+```
+
+上述阶段入口和 SOH 组件为目标设计。当前 synthetic 示例仍提供以下接入依据：
 
 ```text
 数据构建配置 → SyntheticAdapter → 已保存的划分、统计量和数据清单
@@ -43,60 +88,354 @@
 实验配置 → run_experiment → train / hpo job → 共用上述入口
 ```
 
-数据构建与训练读取分离；训练阶段消费已保存的数据划分和训练集统计量，
-不重新划分数据或拟合标准化参数。
-模型只产生预测，监督目标和优化过程交给 Task；HPO 和实验编排不复制训练实现。
-这些连接沿用 [框架架构](ARCHITECTURE.md) 和
-[单次训练契约](docs/Module_Description/run_train.md)，不另外定义训练主干。
+当前 synthetic 示例 batch 的 `x` 为 `[B, F]`、`y` 为 `[B, 1]`，均使用 `float32`，
+`sample_id` 为整型标识；`MLPRegressor` 使用 ReLU 隐藏层。
+这些是模板行为，不代表 SOH 模型已经复现；目标模型的激活、初始化、损失和优化语义需独立对齐。
 
-## 4. 组件划分与协作
+## 4. 项目根目录
 
-| 组件或组件组 | 当前职责与协作 | 源码位置（相对于 `src/soh_pylut/`） |
+以下为目标职责结构，保留现有目录及 synthetic 示例，不因架构规划搬迁已有运行结果。
+
+```text
+SOH_PyLUT/
+├── src/soh_pylut/                  # 可复用实现与公共框架
+├── workflows/                     # 各阶段处理入口
+├── configs/                       # 参数、组件组合和实验方案
+├── data/
+│   ├── raw/                       # 外部输入文件
+│   ├── interim/                   # 可选的数据处理中间缓存
+│   └── processed/                 # 训练、微调和后校准数据集
+├── runs/                          # 各次运行的完整现场
+├── record/
+│   ├── data/                      # 仅用于论文分析、绘图和写作的数据
+│   ├── artifacts/                 # 可复用模型和压缩资产
+│   ├── draw/                      # 论文图表
+│   └── note/                      # 分析说明、结论和限制
+├── docs/
+│   ├── Module_Description/        # 公共框架机制
+│   ├── Component_Description/     # 具体 SOH 组件
+│   └── Completed_Module.md
+├── scripts/                       # 项目初始化、维护等辅助工具
+├── reference_code/                # 只读参考实现，不作为运行依赖
+├── AGENTS.md
+├── ARCHITECTURE.md
+├── PROJECT_ARCHITECTURE.md
+├── README.md
+├── pyproject.toml
+└── uv.lock
+```
+
+`workflows/` 组织研究阶段，`scripts/` 维护项目本身，两者不承载可复用算法。
+
+## 5. 包内组件结构与职责
+
+### 5.1 目标源码结构
+
+```text
+src/soh_pylut/
+├── cli.py
+├── data_build/
+│   ├── builder.py                  # 保留公共构建流程
+│   ├── adapters/
+│   │   ├── base.py
+│   │   ├── synthetic.py
+│   │   └── soh.py                  # SOH 流程接入现有 DatasetAdapter
+│   └── soh/
+│       ├── schema.py               # 统一字段、特征顺序、单位和标签定义
+│       ├── sources/
+│       │   ├── hust.py
+│       │   ├── mit.py
+│       │   ├── xjtu.py
+│       │   └── tju.py
+│       ├── cleaning.py
+│       ├── splits.py               # 固定划分、pair 和成员清单
+│       ├── normalization.py
+│       └── storage.py
+├── data/
+│   ├── datamodule.py                # 保留现有通用组件
+│   ├── datasets.py
+│   ├── transforms.py
+│   ├── collate.py
+│   └── soh/
+│       ├── datasets.py             # 单循环、相邻循环对、完整轨迹
+│       ├── datamodule.py
+│       ├── transforms.py
+│       └── views.py                # 标签预算、无标签和少电池视图
+├── modeling/
+│   ├── mlp.py                      # 保留模板 MLP
+│   ├── loading.py                  # 上游权重初始化，按需实现
+│   ├── layers/
+│   │   ├── bspline_kan.py
+│   │   ├── lut.py                  # 查表、插值和边界处理
+│   │   └── quantization.py         # 硬量化与 STE 基础算子
+│   └── soh/
+│       ├── mlp.py
+│       ├── cnn.py
+│       ├── transformer.py
+│       ├── kan.py
+│       ├── pinn.py
+│       ├── pikan.py
+│       ├── compact_pikan.py        # active-edge 紧凑表示
+│       └── lut_pikan.py
+├── tasks/
+│   ├── supervised_task.py
+│   ├── objectives.py
+│   ├── losses.py
+│   └── soh/
+│       ├── physics_task.py
+│       ├── postcalibration_task.py
+│       └── losses.py
+├── compression/
+│   ├── pruning.py                  # 重要性、mask 和紧凑图转换
+│   ├── domains.py                  # 训练数据上的激活域采集
+│   ├── lut_builder.py
+│   ├── quantization.py             # 表项转换，复用基础量化算子
+│   ├── cost.py
+│   └── artifacts.py                # 压缩资产的保存与读取
+├── evaluation/
+│   ├── regression.py
+│   ├── dynamics.py
+│   ├── statistics.py
+│   └── export.py
+├── runners/                        # 保留 train/HPO/experiment 公共主干
+├── experiments/                    # 保留实验结果能力
+├── runtime/
+├── tracking/
+├── hpo/
+├── utils/
+└── tests/                          # 沿用当前测试位置
+```
+
+该结构划分职责，不要求一文件一组件。PINN、PIKAN 的公共网络和物理计算、
+不同后校准方法的共同优化步骤应复用，只有确有差异时才拆分实现。
+
+### 5.2 生产者与消费者边界
+
+| 模块 | 负责 | 不负责 |
 | --- | --- | --- |
-| `SyntheticAdapter` | 生成合成样本、划分数据、计算训练集统计量并读写数据版本 | `data_build/adapters/synthetic.py` |
-| `TemplateDataModule`、`SyntheticDataset`、特征变换、`DictCollator` | 读取数据版本，将样本转换为张量，应用变换并组织 batch | `data/datamodule.py`、`data/datasets.py`、`data/transforms.py`、`data/collate.py` |
-| `MLPRegressor` | 从 batch 的 `x` 产生预测字典中的 `y`，不计算监督目标 | `modeling/mlp.py` |
-| `SupervisedTask`、`OutputObjective`、`WeightedSumLoss` | 连接预测与 batch 的监督目标，组织损失、指标和优化过程 | `tasks/supervised_task.py`、`tasks/objectives.py`、`tasks/losses.py` |
+| `data_build/` | 清洗、字段映射、固定划分、统计与持久化 | 训练期间重建数据 |
+| `data/` | 数据读取、Dataset、预处理、组批及权限视图 | 决定训练算法和实验矩阵 |
+| `modeling/` | 网络及紧凑、LUT 表示的前向计算和 I/O 适配 | optimizer、训练循环和结果目录 |
+| `tasks/` | loss、metric、梯度、优化器和训练步骤 | 外部实验调度 |
+| `compression/` | 从已有模型生成剪枝图、LUT 和量化表示 | 另一套微调训练循环 |
+| `evaluation/` | 回归、动力学、成本相关结果及统计分析 | 根据 Test 反馈选择模型 |
+| `runners/`、`runtime/`、`tracking/` | 沿用公共框架职责 | SOH 数据、模型或路线专属分支 |
 
-当前示例 batch 的 `x` 为 `[B, F]`、`y` 为 `[B, 1]`，均使用 `float32`；
-`sample_id` 为整型样本标识。模型输出 `y` 与监督目标形状对应。
-这里仅概述跨组件连接所需的语义，具体维度取值和组件选择以配置为准。
+压缩转换允许依赖模型实现及其基础算子，模型前向不反向依赖阶段脚本或压缩编排。
+基础量化数学规则只有一个实现，离线表项转换和模型硬前向共同复用，避免出现两套舍入或截断语义。
+模型成本计算归 `compression/cost.py`，评价入口消费其结果，不重新定义成本口径。
 
-公共接口引用 [框架模块文档](docs/Module_Description/)。
-当前尚未登记项目专属组件文档；后续具体业务组件形成可用实现后，
-在 [项目组件文档目录](docs/Component_Description/) 说明其实现与使用，
-并更新 [文档索引](docs/Completed_Module.md)，不在本文维护完整接口细节。
+不建立独立的后校准训练框架：模型在 `modeling/`，数据视图在 `data/`，
+优化算法在 `tasks/`，完整配方在 `configs/training/`。
+PINN/PIKAN 的多优化器和物理自动微分由 Task 及 Trainer 配置处理，
+训练、验证和测试的梯度需求应显式验证，不能直接套用普通回归的无梯度路径。
+单次训练的公共契约见 [run_train 模块文档](docs/Module_Description/run_train.md)。
 
-## 5. 源码与配置组织
+## 6. 包外阶段处理程序
 
-业务代码位于 `src/soh_pylut/`，配置位于 `configs/`。
-当前入口及产物关系如下：
+```text
+workflows/
+├── data_preparation/
+│   ├── build.py                    # 组织四源构建，调用统一构建入口
+│   └── summarize.py                # 清洗和数据质量汇总
+├── baseline/
+│   ├── run.py                      # 组织基础训练与搜索
+│   └── summarize.py
+├── compression/
+│   ├── prune.py
+│   ├── finetune.py
+│   ├── build_lut.py
+│   └── quantize.py
+├── postcalibration/
+│   ├── prepare_views.py            # 固定标签预算和电池子集
+│   └── run.py
+├── evaluation/
+│   ├── regression.py
+│   ├── dynamics.py
+│   └── compression_cost.py
+└── paper/
+    ├── summarize.py
+    ├── plot.py
+    └── export.py
+```
 
-| 环节 | 配置入口 | 生产与消费关系 |
-| --- | --- | --- |
-| 数据构建 | `configs/build_dataset.yaml`、`configs/dataset_build/synthetic.yaml` | 生成数据版本，供训练读取；位置由 `output_root` 配置 |
-| 单次训练 | `configs/training/synthetic_mlp.yaml` | 组合 `data/synthetic`、`model/mlp_medium` 和 `task/regression` 等组件配置，消费已构建数据并保存训练产物 |
-| HPO | `configs/hpo/synthetic_mlp.yaml` | 引用 `training/synthetic_mlp`，覆盖采样参数并消费训练结果 |
-| 实验编排 | `configs/experiment/synthetic_suite.yaml` | 组合训练和 HPO 任务，保存任务记录与实验结果 |
+阶段入口读取配置、确定数据版本和上游资产、调用包内能力、记录运行结果，
+并按用途显式导出论文数据或可复用资产。
+已有 CLI 可以直接完成的简单操作不强制增加纯转发脚本。
 
-运行目录、checkpoint、结果文件及 tracking 的公共行为由框架拥有，
-具体位置和启用方式以对应配置与模块文档为准。
-配置组合方式和参数归属引用 [配置开发参考](docs/Module_Description/configuration.md)，
-不在本文复制完整 YAML、公共默认值或运行日志。
-真实业务所需的目录与配置按实际需求创建，不提前生成占位文件。
+- 阶段脚本从仓库环境调用 `soh_pylut`，不复制 loss、metric、剪枝或量化算法。
+- 基础训练、剪枝微调和后校准最终均调用 `run_train`，不在脚本中另写 epoch/batch 循环。
+- 参数来自配置，脚本不硬编码模型规模、seed、训练预算和数据集路径。
+- 跨阶段通过明确的数据或资产 manifest 衔接，不通过其他脚本的全局变量传递状态。
+- 可复用逻辑放回包内，不以相互导入阶段脚本代替组件接口。
+- 搜索与模型选择只使用相应验证角色，按配置关闭候选训练后的 Test；冻结对象后再执行正式评价。
+- 零训练转换和评价不伪装成零 epoch 的训练，不隐式构造无关数据角色。
 
-## 6. 关键设计决策与限制
+当前 `run_experiment` 只支持 train/HPO 清单，不支持通用任务依赖和自动矩阵展开。
+压缩、独立评价及跨阶段衔接先由 `workflows/` 显式组织，
+暂不新增 `runners/compress.py`、`runners/evaluate.py`、对应公共 CLI 或通用依赖图系统。
+若将来确实形成通用公共能力，再同步框架架构、接口文档和测试。
+当前编排行为见 [run_experiment 模块文档](docs/Module_Description/run_experiment.md)。
 
-- 复用唯一的 `run_train` 主干，避免训练、HPO 与实验编排出现不同的训练语义。
-- 保持数据构建与训练读取分离，使划分和统计量能够随数据版本复用。
-- 通过配置和可替换组件表达任务差异，不在公共 runner 中增加业务专属分支。
-- 当前只有 synthetic 示例可以作为上述项目连接的源码与配置依据，不能据此推定真实业务方案或效果。
-- 本文不声明项目验收通过；已有框架验证也不能替代具体项目的数据、模型和评估验证。
-  框架当前支持范围与验证边界见对应模块文档。
+## 7. 配置组织与参数归属
 
-项目方案形成后，在本文补充仍然有效的业务设计理由、主要替代方案和取舍，
-并明确拟采用设计、当前实现与已验证范围之间的差异。
-具体组件的验证结果与限制由对应组件文档维护。
+保留 `configs/build_dataset.yaml`、`train.yaml`、`hpo.yaml`、`experiment.yaml` 四个公共入口。
+业务任务通过具名方案组合组件，不改写共享默认值。
+以下业务配置名称和新增目录为规划，只有消费接口实现后才可执行。
 
-本文随有效设计更新，不保存任务清单、会话历史或逐次实验记录。
+| 配置位置 | 目标职责与示例 |
+| --- | --- |
+| `dataset_build/` | 四源构建方案，如 `soh_four_source.yaml`；来源、清洗、数据版本、划分和归一化 |
+| `data/` | 数据读取、视图、变换与组批，如 `hust_pairs.yaml`、各源方案和后校准 pair 方案 |
+| `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 的结构与 I/O 适配 |
+| `task/` | 监督目标、物理损失、优化器、scheduler 和后校准策略 |
+| `training/` | 完整训练配方，如 `soh_mlp.yaml`、`soh_pinn.yaml`、`soh_pikan.yaml`、`pruned_finetune.yaml`、`lut_data_calibration.yaml`、`lut_physics_calibration.yaml` |
+| `hpo/` | PINN/PIKAN 的搜索空间、顺序、选择规则和预算 |
+| `compression/` | `structured_pruning.yaml`、`float_lut.yaml`、`quantized_lut.yaml` 等阶段转换方案 |
+| `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
+| `experiment/` | 训练、搜索、对比、消融和多 seed 成员清单 |
+| `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |
+| `runtime/`、`tracking/` | 运行资源、设备精度和记录方式 |
+
+实验以目的命名，例如 `baseline_comparison`、`pruning_tradeoff`、`representation_tradeoff`、
+`label_budget`、`battery_budget`、`wrong_physics_control`、`recovery_landscape`、
+`layer_oracles`、`deployment_pareto`。命名示例不表示全部实验或部署范围已经确定。
+
+同一参数只有一个拥有者；其他方案通过组合、插值或资产引用消费，不重复维护副本。
+后校准读取上游资产中的图、域和编码参数，不自行重新推导压缩身份。
+新 SOH 构建配置仍通过现有 `adapter/source/split/statistics` 接口接入，
+不能直接复制参考项目的额外顶层字段并假设当前 Builder 已支持。
+具名操作入口与组件组配置的组合方式见 [配置开发参考](docs/Module_Description/configuration.md)。
+
+## 8. 训练数据与论文数据
+
+### 8.1 训练数据集
+
+```text
+data/
+├── raw/
+│   ├── HUST/
+│   ├── MIT/
+│   ├── XJTU/
+│   └── TJU/
+├── interim/
+└── processed/
+    └── soh_four_source_v001/
+        ├── dataset.yaml
+        ├── schema.yaml
+        ├── source_manifest.yaml
+        ├── statistics.yaml
+        ├── normalization.yaml
+        ├── cleaning_report.csv
+        ├── batteries.csv
+        ├── samples.csv
+        ├── arrays/
+        └── split_views/
+```
+
+以上文件布局为 SOH Adapter 的目标格式，不改变其他 Adapter 的存储格式。
+`dataset.yaml`、`statistics.yaml` 继续由公共 Builder 管理，
+SOH Adapter 写入自己的 schema、来源、清洗、归一化和索引等文件，读写双方保持一致。
+公共构建行为见 [data_build 模块文档](docs/Module_Description/data_build.md)。
+
+- `raw/` 是本项目接收的外部输入，可以是特征 CSV，不自动表示原始测试波形；保留来源文件，不原位清洗。
+- 训练、微调和后校准消费 `data/processed/<version>/`，不把 `interim/` 或论文表格当作权威数据集。
+- 数据版本保存原始行号、循环坐标、来源限定的电池 ID、特征顺序和 SOH 定义。
+- 各源采用明确的清洗规则；同电池 pair 不跨电池构建，清洗后的相邻语义和循环间隔需要可追溯。
+- 划分和预处理参数在构建时固定，训练时不重新划分或重新拟合。
+- 参考主线的 pair 划分与其他电池级诊断协议分别保存，不用统一随机划分静默替代。
+- 参考 per-CSV min-max 使用完整离线轨迹统计，与模板 train-only 统计量不是同一协议；
+  应显式记录统计拥有者、可用周期和适用范围，不能伪装成 train-only 或宣称在线可用。
+- 无标签视图不读取标签，不以读取标签后将损失权重设为零代替访问隔离；固定子集不重新改变原始 split。
+
+训练数据集仍保存在 `data/processed/`，不因增加 `record/` 归档修改现有数据根目录或路径保护。
+具体 SOH schema 和归一化落盘方式在组件实现中完善，不通过绕过公共 Builder 隐藏协议差异。
+
+### 8.2 论文写作数据
+
+```text
+record/data/
+├── baseline_comparison/<export-id>/
+├── pruning_tradeoff/<export-id>/
+├── representation_tradeoff/<export-id>/
+├── postcalibration/<export-id>/
+└── mechanism_analysis/<export-id>/
+```
+
+每次导出按实际需要包含 `manifest.yaml`、`per_battery_metrics.csv`、`summary.csv`、
+`paired_comparisons.csv` 和 `curves/` 等文件，只保存用于论文分析、绘图和写作的数据。
+这里不保存完整训练数据集，也不另行维护训练划分和预处理参数的权威副本。
+
+论文数据应关联来源运行、数据版本与 split、模型资产、配置和代码版本、指标单位、
+聚合层级、筛选条件及统计方法。重新计算采用新的导出身份，不静默覆盖或手工改数。
+后续训练和校准读取训练数据及模型资产，不反向消费论文汇总表作为训练依据。
+
+## 9. 可复用资产与运行现场
+
+### 9.1 模型资产
+
+```text
+record/artifacts/
+├── INDEX.md
+├── models/<asset-id>/
+├── pruned_models/<asset-id>/
+├── lut_models/<asset-id>/
+└── calibrated_models/<asset-id>/
+```
+
+每个资产目录以 `manifest.yaml` 描述自身，按用途保存权重、模型配置、active-edge 图、
+LUT、域和量化编码等必要文件。文件格式由相应生产者与消费者共同定义，不要求所有资产采用相同布局。
+
+| 资产信息 | 用途 |
+| --- | --- |
+| 模型结构和必要权重 | 重建基础或后校准模型 |
+| mask、active-edge 图和节点顺序 | 重建紧凑执行图，而不只是恢复稠密模型中的零权重 |
+| LUT、域、位宽、舍入规则、编码和缩放参数 | 重建一致的压缩前向 |
+| 后续任务必需的 DDMM 等组件 | 支持物理后校准，而不只支持推理 |
+| 数据版本、split 和预处理引用 | 保持输入语义和统计归属一致 |
+| 上游资产、来源运行、配置及代码版本 | 追溯生成过程 |
+| 已验证用途、结果引用和限制 | 区分推理、后校准、部署与续训能力 |
+
+资产显式导出并使用稳定 ID 或路径引用，不自动搜索“最新模型”，不静默覆盖已有资产。
+仅记录指向易变运行目录的链接不能替代必要资产文件的保存；若存在外部依赖，必须明确声明。
+数据集本体只在 `data/processed/` 保存，资产通过版本和摘要等信息引用，不重复复制。
+`INDEX.md` 仅提供导航和简要用途，完整信息以各资产 manifest 为准。
+
+上游权重初始化与恢复训练是不同操作：微调或后校准可以只加载模型状态并创建新 optimizer，
+不能将其混同于 `run.ckpt_path` 的原训练恢复。
+推理或后校准资产不默认具备续训能力；若声明可续训，必须保留相应状态并满足框架 checkpoint 路径契约。
+`record/artifacts/` 不自动成为现有 runner 可直接续训的 checkpoint 目录。
+
+### 9.2 运行现场与显式交付
+
+`runs/` 继续按照现有 Runtime 规则隔离训练、搜索和实验的运行现场，
+保留日志、checkpoint、中间文件、失败和未筛选结果，不搬迁历史运行或放宽路径约束。
+论文数据及资产导出是阶段中的显式操作，不因运行结束或文件存在就自动视为验证通过。
+资产选择遵循事先确定的验证协议，不能使用 Test 反馈筛选。
+
+`record/draw/` 保存从固定论文数据生成的图表，关联生成配置、脚本和数据导出身份。
+`record/note/` 保存研究解释、结论和限制，不替代机器可读结果或资产元数据。
+
+Git 管理与本地保存分开：代码、配置、文档、索引、manifest 和适量汇总表可以跟踪；
+训练数据、大模型和大型轨迹文件不默认提交。当前 `.gitignore` 未整体忽略 `record/`，
+同时全局忽略 `*.ckpt`，实际导出前应明确文件级管理策略，不能将“已归档”误认为“已版本控制或备份”。
+
+## 10. 文档、验证与扩展约定
+
+具体组件形成可用实现后，在 [项目组件文档目录](docs/Component_Description/) 集中说明，
+建议主题为 `soh_data.md`、`soh_models.md`、`soh_physics_training.md`、
+`model_compression.md`、`lut_postcalibration.md` 和 `experiment_evaluation.md`。
+这些是目标主题，不预先创建空文档或登记为已完成；实际文档有正文后再更新
+[模块与组件文档索引](docs/Completed_Module.md)。
+
+验证沿用 `src/soh_pylut/tests/`，按数据、模型、物理训练、压缩、后校准、评价和端到端路径补充。
+保留 synthetic 示例作为框架回归基线，公共契约用参数化测试覆盖，不为每个模型复制测试框架。
+每种能力先验证样本、前向、梯度、序列化与小规模正式路径，再执行对应完整实验；
+工程闭环通过不能代替复现效果或论文统计结论。
+训练与离线评价保持一致的指标定义、单位和聚合语义，样本级与逐电池结果分别记录。
+
+本架构不改变公共 `run_train`、HPO 或实验编排契约。
+普通业务能力通过配置和组件扩展；确需改变公共职责或接口时，
+同步 [框架架构](ARCHITECTURE.md)、对应模块文档和测试，而不是在公共 runner 中添加任务专属分支。
+本文只记录当前实现边界和仍有效的目标设计，不保存执行任务清单、会话历史或逐次实验日志。
 文档维护规则见 [AGENTS.md](AGENTS.md)。
