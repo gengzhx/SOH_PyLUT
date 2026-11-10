@@ -1,0 +1,11 @@
+# 单 GPU 运行，要求运行环境具备可用 GPU。
+accelerator: gpu
+devices: 1
+precision: "32-true"
+
+dataloader:
+  # 数据加载进程数，根据实际负载调整。
+  num_workers: 4
+
+  # 使用锁页内存，便于向 GPU 传输数据。
+  pin_memory: true

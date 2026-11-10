@@ -1,0 +1,10 @@
+experiment:
+  name: default
+  output_dir: runs/experiments
+  on_error: raise
+
+  jobs:
+    - name: baseline
+      type: train
+      config_name: training/synthetic_mlp
+      overrides: []

@@ -1,0 +1,9 @@
+# CPU 单进程运行。
+accelerator: cpu
+devices: 1
+precision: "32-true"
+
+dataloader:
+  # 不启动数据加载子进程，适合调试和小型数据集。
+  num_workers: 0
+  pin_memory: false

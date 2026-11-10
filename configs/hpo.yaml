@@ -1,0 +1,17 @@
+hpo:
+  study_name: synthetic_mlp_lr
+  training_config: training/synthetic_mlp
+  n_trials: 20
+
+  objective: selection.best_score
+  direction: minimize
+
+  # 搜索期间不使用测试集。
+  overrides:
+    - execution.post_fit_test=false
+
+  sampler:
+    _target_: optuna.samplers.TPESampler
+    seed: 42
+
+  search_space: {}

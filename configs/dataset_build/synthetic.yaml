@@ -1,0 +1,20 @@
+name: synthetic_regression #名称
+version: synthetic_v001 #版本
+output_root: data/processed/synthetic_v001 #输出路径
+overwrite: true #是否覆盖
+seed: 42 #随机数种子
+adapter: #数据来源实现
+  _target_: soh_pylut.data_build.adapters.synthetic.SyntheticAdapter
+source: # 交给 adapter 解释的来源参数
+  n_samples: 128
+  n_features: 8
+  noise_std: 0.05
+split: # 通用划分配置
+  strategy: random
+  ratios:
+    train: 0.64
+    val: 0.16
+    test: 0.20
+statistics: #静态预编译参数
+  scope: train-only
+  method: zscore

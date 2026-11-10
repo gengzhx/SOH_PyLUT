@@ -1,0 +1,17 @@
+enabled: true
+backend: mlflow
+
+# 与当前训练方案的实验名称保持一致。
+experiment_name: ${run.experiment}
+
+# SQLite 保存实验、run、参数和指标等元数据。
+tracking_uri: sqlite:///${run.work_dir}/mlflow.db
+
+# 模型及其他文件产物单独保存，不存入 SQLite。
+artifact_location: ${run.work_dir}/mlartifacts
+
+# 是否将本地 checkpoint 同步到 MLflow。
+log_checkpoints: true
+
+tags:
+  project: soh_pylut

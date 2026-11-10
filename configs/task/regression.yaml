@@ -1,0 +1,38 @@
+defaults:
+  - optimizer: adam
+  - lr_schedule: step
+  - _self_
+
+_target_: soh_pylut.tasks.supervised_task.SupervisedTask
+
+outputs:
+  - _target_: soh_pylut.tasks.objectives.OutputObjective
+
+    name: y
+    target: y
+
+    # 当前输出相对于其他输出的整体权重。
+    loss_weight: 1.0
+
+    loss_fn:
+      _target_: soh_pylut.tasks.losses.WeightedSumLoss
+
+      terms:
+        - weight: 1.0
+          loss_fn:
+            _target_: torch.nn.MSELoss
+            reduction: mean
+
+        - weight: 0.1
+          loss_fn:
+            _target_: torch.nn.L1Loss
+            reduction: mean
+
+    # 评价当前输出，不随损失项重复配置。
+    metrics:
+      mae:
+        _target_: torchmetrics.regression.MeanAbsoluteError
+
+      rmse:
+        _target_: torchmetrics.regression.MeanSquaredError
+        squared: false

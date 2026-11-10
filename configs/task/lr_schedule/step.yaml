@@ -1,0 +1,11 @@
+# PyTorch 调度器及其构造参数。
+scheduler:
+  _target_: torch.optim.lr_scheduler.StepLR
+  _partial_: true
+
+  step_size: 10
+  gamma: 0.1
+
+# Lightning 调度策略，不传给 StepLR 构造函数。
+interval: epoch
+frequency: 1

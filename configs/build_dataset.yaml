@@ -1,0 +1,5 @@
+defaults:
+  - dataset_build: synthetic
+  - _self_
+
+print_summary: true

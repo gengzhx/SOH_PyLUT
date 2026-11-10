@@ -1,0 +1,17 @@
+# @package _global_
+
+defaults:
+  - /train #继承公共训练配置
+  - override /data: synthetic
+  - override /model: mlp_medium
+  - override /task: regression
+  - override /runtime: cpu
+  - override /tracking: "off"
+  - override /trainer: default
+  - override /callbacks:
+      - checkpoint
+      - early_stopping
+  - _self_
+
+run:
+  experiment: synthetic_mlp

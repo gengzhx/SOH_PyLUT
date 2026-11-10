@@ -1,0 +1,291 @@
+# soh_pylut 框架架构设计
+
+## 1. 文档范围
+
+本文描述深度学习模板框架的整体设计、公共模块职责和扩展边界。
+
+具体深度学习项目的目标、业务流程、组件协作及关键设计决策记录在
+[PROJECT_ARCHITECTURE.md](PROJECT_ARCHITECTURE.md)。
+本文不负责具体项目的总体方案，也不因新增普通业务组件而同步扩写框架架构。
+
+本文是架构说明，不是功能完成清单。
+已完成模块的详细设计与使用方式通过
+[模块文档索引](docs/Completed_Module.md) 查阅。
+
+下述调用链和模块分工描述目标架构，不表示所有组件或命令已经可用。
+配置声明、源码存在和端到端验证通过是不同状态；当前支持范围与限制以对应模块文档和源码为准。
+
+尚未需要的目录和模块按实现需求创建，不预先填充空文件。
+
+## 2. 架构目标
+
+- 新增深度学习任务主要通过配置和可替换组件完成。
+- 单次训练、HPO 和实验任务编排共享唯一的 `run_train` 主干。
+- 数据、模型、任务、运行基础设施和实验编排保持职责分离。
+- 领域差异留在组件中，公共执行流程不理解具体任务的数据与算法。
+- 本地产物可独立使用，MLflow 不替代本地结果保存。
+
+## 3. 外部工具职责
+
+| 工具      | 职责                                        |
+| --------- | ------------------------------------------- |
+| Hydra     | 配置组合、参数覆盖和组件实例化              |
+| Lightning | 训练循环、设备、精度、checkpoint 和训练事件 |
+| Optuna    | 参数采样、trial、pruning 和搜索状态         |
+| MLflow    | 参数、指标、产物及运行关系                  |
+
+统一使用 `lightning.pytorch`。
+
+## 4. 总体调用关系
+
+```text
+CLI / Python 调用
+    ├── 数据构建配置 → 数据构建流水线
+    ├── 单次训练配置 → run_train
+    ├── HPO 配置 → run_hpo → trial 配置 → run_train
+    └── 实验配置 → run_experiment
+                      ├── train job → run_train
+                      └── hpo job → run_hpo → run_train
+
+run_train → DataModule / Model / Task → Trainer → 本地结果 / Tracking
+```
+
+HPO 负责生成 trial 训练配置，实验编排负责组合各 job 的训练或 HPO 配置并消费对应结果；两者均不复制训练实现。
+
+## 5. 模块职责
+
+下表的源码路径相对于 `src/soh_pylut/`；尚未实现的模块仅表示职责边界，不要求提前创建。
+
+| 模块                           | 负责                                                      | 不负责                               |
+| ------------------------------ | --------------------------------------------------------- | ------------------------------------ |
+| `cli.py`                     | 命令参数、配置组合、操作分发和终端输出                    | 具体训练逻辑                         |
+| `runners/train.py`           | 单次训练流程编排                                          | batch、模型输出、loss 和 metric 语义 |
+| `runners/hpo.py`             | 训练配置覆盖、Study 编排、objective 提取与 run_train 调用 | 独立训练循环与任务专属算法           |
+| `runners/experiment.py`      | train/HPO 任务清单的串行编排、配置覆盖与异常策略          | 独立训练、参数采样与任务专属算法     |
+| `runners/components.py`      | 组件实例化与依赖注入                                      | 训练循环                             |
+| `runners/trainer_factory.py` | 创建 Trainer、实例化 Callback、注入外部 Logger            | 创建 Logger 或 tracking 会话         |
+| `runners/lightning_state.py` | 将 Lightning 状态转换为普通数据快照                       | 结果持久化                           |
+| `runtime/`                   | 上下文、路径、运行目录和轻量训练结果                      | 领域计算和实验调度                   |
+| `data_build/`                | 构建并持久化数据版本                                      | 训练期间重新构建数据                 |
+| `data/`                      | 数据读取、Dataset、Transform、Collator 和 DataLoader      | 模型与优化逻辑                       |
+| `modeling/`                  | `nn.Module` 预测和模型 I/O 适配                         | 训练循环和目录管理                   |
+| `tasks/`                     | Objective、loss、metric、优化器和训练步骤                 | HPO 与实验调度                       |
+| 自定义 Callback（按需实现）    | Lightning 训练事件扩展                                    | 独立训练循环                         |
+| `tracking/`                  | tracking 会话、Logger 绑定和记录                          | 模型计算                             |
+| `hpo/`                       | 参数采样、pruning Callback 和 HPO 结果组装与保存          | 另一套训练主干                       |
+| `experiments/`               | 实验任务记录、状态计数与结果快照保存                      | 任务调度、参数采样与指标统计聚合     |
+| `utils/`                     | 公共配置组合、转换及其他小型通用工具                      | 上层业务编排                         |
+
+当前 HPO 主编排位于 `runners/hpo.py`，可复用的采样、剪枝和结果处理位于 `hpo/`。
+实验主编排位于 `runners/experiment.py`，结果处理位于 `experiments/results.py`。
+实验编排消费统一的训练或 HPO 接口，任务差异留在配置和组件中。
+
+## 6. 单次训练主干
+
+统一接口：
+
+```python
+run_train(cfg, context=None, *, callbacks=()) -> TrainResult
+```
+
+固定执行顺序：
+
+```text
+准备 RunContext
+    → 设置 seed
+    → 打开 tracking
+    → 构建 DataModule、Model、Task
+    → 构建 Trainer
+    → fit
+    → 快照 fit 指标和 checkpoint 选择结果
+    → 按配置加载 best checkpoint 执行 test
+    → 汇总并保存结果
+    → 记录 tracking 产物
+```
+
+设计约定：
+
+- `cfg` 是已经完成组合与解析的训练配置。
+- `context` 表达仓库位置和路径策略，不是第二份配置。
+- `callbacks` 用于注入此次调用的运行时行为。
+- DataModule 的训练生命周期由 Lightning 驱动。
+- optimizer 和 scheduler 在 Task 中绑定。
+- checkpoint 恢复通过显式 `ckpt_path` 交给 Lightning。
+- runner 不自动搜索 checkpoint，也不根据结果文件自动跳过训练。
+- 训练异常继续向调用方传播。
+
+具体组件契约、执行行为及新任务开发与验收方式见
+[单次训练模块文档](docs/Module_Description/run_train.md)。
+
+## 7. 数据、模型与 Task
+
+### 数据构建与训练读取分离
+
+数据构建：
+
+```text
+create_dataset
+    → create_splits
+    → create_statistics
+    → write_dataset
+```
+
+训练读取：
+
+```text
+read_dataset
+    → Dataset
+    → DataLoader
+```
+
+训练阶段使用已经保存的 split 和 statistics，
+不重新划分数据，不重新拟合标准化统计量。
+
+DataModule 负责数据生命周期；
+Reader、Dataset、Transform 和 Collator 负责具体数据差异。
+样本变换通过配置中的有序列表组合为流水线，不在 Dataset 中固定任务专属的预处理顺序。
+
+### 模型与 Task 分离
+
+Model 负责预测，不负责训练循环、tracking 和目录管理。
+
+Task 是连接预测、监督目标和优化过程的 `LightningModule`：
+
+```text
+Task
+    ├── Model → 预测结果
+    ├── OutputObjective → loss / metric
+    └── optimizer / scheduler
+```
+
+`outputs` 描述如何监督和评估预测，不直接定义 Model 的 `forward()` 返回结构。
+一个 `OutputObjective` 对应一项被监督的输出；同一输出的多个损失项可以通过
+`WeightedSumLoss` 组合，评估指标仍按输出配置，不随损失项重复。
+特殊训练过程通过替换 Task 实现，不进入 runner。
+
+## 8. 配置归属
+
+下表目录相对于 `configs/`：
+
+| 配置位置           | 职责                              |
+| ------------------ | --------------------------------- |
+| `dataset_build/` | 数据构建入口与方案                |
+| `training/`      | 单次训练入口与配方                |
+| `hpo/`           | 参数搜索方案                      |
+| `experiment/`    | 训练与 HPO 任务清单入口与方案     |
+| `data/`          | 数据读取、预处理和批处理          |
+| `model/`         | 模型结构与输入输出适配            |
+| `task/`          | 监督目标、loss、metric 和优化组件 |
+| `trainer/`       | Trainer 执行参数                  |
+| `callbacks/`     | checkpoint 等训练事件组件         |
+| `runtime/`       | 设备、精度和数据加载资源          |
+| `tracking/`      | 日志、指标和产物记录              |
+
+根级 `build_dataset.yaml`、`train.yaml`、`experiment.yaml`、`hpo.yaml` 是可继承、可覆盖的公共默认配置。
+新增任务分别在 `dataset_build/`、`training/`、`experiment/`、`hpo/` 下创建具名方案，继承默认主配置并覆盖差异，不为单个任务改写共享默认值。
+具名入口与组件组配置应明确区分，不能因位于同一目录就按同一种方式加载。
+组合语法、示例和当前消费接口见 [配置开发参考](docs/Module_Description/configuration.md)。
+
+- `run`、`execution` 由运行框架拥有。
+- 优化配置统一归属 `task.optimizer`、`task.lr_schedule`。
+- 同一设置只有一个拥有者，其他模块通过引用或注入使用。
+
+CLI、实验编排与 HPO 复用 `utils.config.compose_config()`，但组合的配置层级不同：
+CLI 组合操作配置，实验编排按 job 的 `config_name` 组合训练或 HPO 配置，HPO 再根据 `training_config` 组合训练配方。
+HPO 在应用 trial 参数后解析插值，传给 `run_train` 的仍是完整、已解析的训练配置。
+
+## 9. 指标、模型选择与结果
+
+必须区分：
+
+| 内容         | 含义                                          |
+| ------------ | --------------------------------------------- |
+| fit 指标快照 | fit 结束时可见的训练和验证指标                |
+| selection    | 主选择 Callback 的监控指标、方向和最佳分数    |
+| test 指标    | 显式加载所选 best checkpoint 后得到的测试结果 |
+
+fit 指标快照不等于 best checkpoint 对应的全部指标。
+
+结果以普通、可序列化的数据结构返回。
+`runtime/results.py` 负责 `TrainResult` 的结构、组装和保存；
+`hpo/results.py` 负责 `HpoResult` 的结构、组装和保存；
+`experiments/results.py` 负责 `ExperimentResult` 的结构、任务记录、状态计数和保存。
+这些结果模块均消费普通数据，不直接读取 Trainer 内部状态。
+
+训练结果所需的 Lightning 状态快照集中在 `runners/lightning_state.py`；
+剪枝 Callback 在验证事件中读取中间指标并报告给 Optuna。
+
+## 10. HPO、实验编排与 Tracking
+
+### HPO
+
+```text
+trial
+    → 参数采样
+    → 训练配置
+    → 注入可选 pruning Callback
+    → run_train
+    → 提取 objective
+```
+
+搜索期间通过 HPO 配置的 `overrides` 关闭 post-fit test，`run_train` 不根据调用方身份自动切换执行策略。
+`TrialPruned` 保留原异常语义，交回 Optuna。
+具体接口、结果与当前支持范围见 [HPO 模块文档](docs/Module_Description/run_hpo.md)。
+
+### 实验编排
+
+```text
+有序 job 清单
+    → 组合独立操作配置
+    → run_train / run_hpo
+    → 更新任务记录
+    → 汇总状态与保存结果
+```
+
+当前支持串行 `train`、`hpo` 任务及默认停止、普通任务失败后继续两种策略。
+中断与实验自身记录写入失败始终停止，任务结果保留成功、失败和待执行情况，不把失败记为零分。
+当前不自动展开矩阵、重试、传递任务依赖或计算多 seed 统计；后续统计也不得把重试视为新 seed 样本。
+具体接口、保存边界及验收要求见 [实验编排模块文档](docs/Module_Description/run_experiment.md)。
+
+### Tracking
+
+tracking 模块拥有会话的创建和结束，
+Lightning Logger 绑定同一个 tracking run。
+
+Task 只使用 Lightning 的日志接口，
+不直接操作 MLflow 会话。
+
+## 11. 依赖方向与扩展位置
+
+依赖方向：
+
+```text
+CLI → runners / data_build
+run_experiment → run_train / run_hpo
+run_hpo → run_train
+runners → runtime / tracking / 组件
+Task → Model / Objective / 优化组件
+DataModule → Reader / Dataset / Transform / Collator
+```
+
+箭头表示调用或使用，不要求全部为静态 import。
+`runtime`、`utils` 和通用组件不反向调用 CLI 或上层编排。
+公共层不依赖具体任务实现。
+Task 不依赖具体业务模型类、Optuna trial 或 MLflow 会话。
+
+| 新需求               | 首选扩展位置                    |
+| -------------------- | ------------------------------- |
+| 新模型               | Model、Adapter 和配置           |
+| 新数据来源或格式     | Adapter、Reader、Dataset 和配置 |
+| 新预处理             | Transform                       |
+| 变长样本或图批处理   | Collator                        |
+| 新监督目标           | Objective、Loss、Metric         |
+| 特殊优化过程         | Task                            |
+| 新训练事件           | Callback                        |
+| 新数据构建方案       | `configs/dataset_build/`      |
+| 新训练方案           | `configs/training/`           |
+| 新搜索方案           | `configs/hpo/`                |
+| 新训练与搜索任务编排 | `configs/experiment/`         |
+
+普通任务扩展不修改 `run_train`。
+确有新的通用执行能力时，可以升级主干，并同步相关架构、接口约定和模块文档。

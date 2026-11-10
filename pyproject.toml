@@ -1,0 +1,36 @@
+[project]
+name = "soh-pylut"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "gengzhx", email = "gengzhx@163.com" }
+]
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "alembic>=1.18.4",
+    "hydra-core>=1.3.3",
+    "lightning>=2.6.5",
+    "matplotlib>=3.11.0",
+    "mlflow>=3.14.0",
+    "numpy>=2.4.6",
+    "omegaconf>=2.3.1",
+    "optuna>=4.9.0",
+    "pandas>=2.3.3",
+    "pytest>=9.1.0",
+    "scikit-learn>=1.9.0",
+    "tqdm>=4.68.3",
+]
+
+[project.scripts]
+dlbuild-data = "soh_pylut.cli:build_dataset"
+dltrain = "soh_pylut.cli:train"
+dlrun = "soh_pylut.cli:run_experiment"
+dlhpo = "soh_pylut.cli:run_hpo"
+
+[build-system]
+requires = ["uv_build>=0.11.6,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["src/soh_pylut/tests"]

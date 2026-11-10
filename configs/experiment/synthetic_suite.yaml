@@ -1,0 +1,31 @@
+# @package _global_
+
+defaults:
+  - /experiment
+  - _self_
+
+experiment:
+  name: synthetic_suite
+
+  jobs:
+    - name: baseline
+      type: train
+      config_name: training/synthetic_mlp
+      overrides:
+        - run.seed=42
+
+    - name: search_seed_42
+      type: hpo
+      config_name: hpo/synthetic_mlp
+      overrides:
+        - hpo.study_name=synthetic_search_seed_42
+        - hpo.n_trials=2
+        - hpo.sampler.seed=42
+
+    - name: search_seed_43
+      type: hpo
+      config_name: hpo/synthetic_mlp
+      overrides:
+        - hpo.study_name=synthetic_search_seed_43
+        - hpo.n_trials=2
+        - hpo.sampler.seed=43

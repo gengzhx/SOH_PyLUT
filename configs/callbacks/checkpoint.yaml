@@ -1,0 +1,5 @@
+model_checkpoint:
+  _target_: lightning.pytorch.callbacks.ModelCheckpoint
+  monitor: val_loss
+  filename: best
+  save_last: true
