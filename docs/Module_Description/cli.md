@@ -22,7 +22,6 @@ CLI 负责解析命令参数、组合配置、调用实际处理函数，以及�
 
 ```toml
 [project.scripts]
-soh-pylut = "soh_pylut:main"
 dlbuild-data = "soh_pylut.cli:build_dataset"
 dltrain = "soh_pylut.cli:train"
 dlrun = "soh_pylut.cli:run_experiment"
@@ -41,16 +40,25 @@ uv run dlbuild-data dataset_build.seed=42
 
 | 命令             | 默认主配置选择     | 当前状态                                                                            |
 | ---------------- | ------------------ | ----------------------------------------------------------------------------------- |
-| `dlbuild-data` | `build_dataset`  | CLI、Builder 和 SyntheticAdapter 均有实现                                           |
+| `dlbuild-data` | `build_dataset`  | CLI、Builder、SyntheticAdapter 和 SOHAdapter 均有实现；SOH 协议与验证见数据组件文档 |
 | `dltrain`      | `train`          | 训练编排、组件构建、数据、模型、Task 和 tracking 均有实现；具体配置组合仍需运行验证 |
 | `dlrun`        | `experiment`     | 已接通 train/HPO 任务清单的串行编排，具体行为与验收边界见实验模块文档             |
 | `dlhpo`        | `hpo`            | 已接通 Optuna 搜索及统一训练入口；支持具名搜索配置，详见 HPO 文档                  |
-| `soh-pylut`  | 尚未接通           | 注册目标为 `soh_pylut:main`；包已存在，但 `__init__.py` 未定义 `main`       |
 
 `dlrun --validate-only` 可用于组合默认实验配置，但不加载子任务配置，也不证明实验编排能够执行。
 入口或业务实现改变时，应同步更新本表，不通过文档描述掩盖代码缺口。
 
 单次训练的执行流程、组件契约及验收要求见 [run_train 模块文档](run_train.md)。
+
+数据构建默认选择 synthetic。现有 SOH 的 `XJTU.yaml` 是组配置，使用：
+
+```bash
+uv run dlbuild-data dataset_build=XJTU --validate-only
+```
+
+去掉 `--validate-only` 才执行实际构建；版本已存在且 `overwrite: false` 时会拒绝覆盖。
+不要使用 `--config-name=dataset_build/XJTU` 代替组选择，
+具体输入、落盘协议及训练接入限制见 [SOH 数据组件](../Component_Description/soh_data.md)。
 
 `cli.run_hpo()` 使用内部操作名 `hpo`，与公共默认配置 `hpo.yaml` 保持一致；
 `OPERATIONS["hpo"]` 分发到 `soh_pylut.runners.hpo.run_hpo`。

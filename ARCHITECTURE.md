@@ -138,8 +138,12 @@ read_dataset
     → DataLoader
 ```
 
-训练阶段使用已经保存的 split 和 statistics，
+训练阶段复用已经保存的 split、statistics 和 Adapter 的预处理结果，
 不重新划分数据，不重新拟合标准化统计量。
+Builder 只将 train 传给 `create_statistics`，不保证 Adapter 的其他处理阶段也只使用训练数据；
+变换时机、统计范围和存储格式由 Adapter 定义，并在对应组件文档中明确。
+公共构建接口见 [data_build 模块文档](docs/Module_Description/data_build.md)，
+SOH 的逐 CSV 离线归一化及 pair 格式见 [SOH 数据组件](docs/Component_Description/soh_data.md)。
 
 DataModule 负责数据生命周期；
 Reader、Dataset、Transform 和 Collator 负责具体数据差异。

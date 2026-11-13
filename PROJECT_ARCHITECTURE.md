@@ -6,14 +6,18 @@
 作为后续数据处理、模型复现、压缩、后校准和论文实验开发的架构参考。
 公共训练主干、框架接口和扩展约定见 [ARCHITECTURE.md](ARCHITECTURE.md)，不在本文重复定义。
 
-当前源码与配置仍以 synthetic 回归示例为主。本文采用的 SOH 目标架构尚未整体实现，
-目录树中的新增目录、模块、配置和导出格式均为规划，不代表文件已经存在或验证已经通过。
+当前公共训练路径仍以 synthetic 回归示例为主。SOH 数据构建已实现按单个来源读取
+特征 CSV、清洗、转换、整块电池隔离、相邻 pair 持久化和读取；
+当前产物是三个角色的六字段 NPZ 和两个公共 YAML，不包含轨迹/电池索引表。
+SOH 专用训练 Dataset、模型、Task 和配方尚未接入。本文其余 SOH 目标架构尚未整体实现，
+未明确列为当前实现的目录、模块和导出格式仍为规划，不代表验证已经通过。
 按实际开发需要逐步创建文件，不预先填充空目录、空组件或占位文档。
 
 | 范围 | 当前可确认的实现 | 目标设计 |
 | --- | --- | --- |
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
-| 数据与模型 | `SyntheticAdapter`、通用数据组件、`MLPRegressor` 和监督 Task | 接入四源 SOH 数据、基础模型、物理训练及压缩表示 |
+| 数据构建 | 四种来源适配器支持独立构建，已有 XJTU 配置组；四源 fixture 构建通过，现有真实 XJTU 产物读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
+| 训练数据与模型 | synthetic 训练示例；SOH pair 数组可由 TensorDataset 消费，未接入训练配方 | 接入 SOH 训练数据组件、基础模型、物理训练及压缩表示 |
 | 阶段处理 | 尚未建立下文所述 `workflows/` | 在包外组织项目阶段入口，调用包内能力 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
@@ -38,11 +42,17 @@
 但项目文件结构按稳定职责、算法和实验目的命名，不携带路线或历史产物编号。
 参考实现的版本、许可、实际采用内容和本地差异应在采用时登记，导航约定见
 [reference_code/INDEX.md](reference_code/INDEX.md)。参考项目不是运行依赖，其历史结果不能代替本项目验证。
+数据清洗与转换以其内嵌 PIKAN 的 dataloader 为基础，但 3σ 不判定循环坐标，
+划分改为整块电池隔离，避免同一电池或循环端点跨 Train/Val/Test。
+通过 `source.dataset/root` 每次选择一个来源，独立输出到配置的 `output_root`。
 
-目标主输入为 16 个健康特征与一个循环坐标，预测目标为 SOH；
-常规批输入拟为 `[B, 17]`，预测与标签拟为 `[B, 1]`。
-物理训练另需同电池相邻循环对和原始循环坐标，完整生命周期评价另需轨迹视图。
-具体字段、dtype、SOH 换算、循环语义及数据协议在数据组件实现时明确，不把模板示例当作业务契约。
+当前构建输入已确定为 16 个健康特征与一个零基 CSV 行序坐标，前者与后者逐 CSV
+归一化后组成 17 维输入；capacity 除以来源额定容量得到比例单位的 SOH。
+保存的 `x1/x2` 为 `[P,17]`、`y1/y2` 为 `[P,1]`，均为 float32；
+`cycle_index1/2` 为 `[P]` 的 int64 原始行序，不代表来源设备的实际循环编号。
+模型 batch 与输出接口仍需训练数据组件明确，不能把构建数组形状当作已接通的训练契约。
+物理训练将消费同电池相邻 pair，完整生命周期与逐电池评价仍需额外的轨迹/身份支持；
+当前 NPZ 不保存电池 ID 或轨迹边界。详细协议见 [SOH 数据组件](docs/Component_Description/soh_data.md)。
 
 四源数据准备不自动意味着执行四数据集与全部模型、压缩因素的笛卡尔积。
 各源清洗规则、训练范围、实验预算和部署目标由对应配置与任务需求明确。
@@ -54,9 +64,10 @@
 项目采用“包内实现能力、包外组织阶段、训练数据独立保存、论文数据与资产分类归档”的组织方式。
 
 ```text
-外部输入 data/raw/ + 数据构建配置
-    → workflows/data_preparation/ 调用 data_build/
-    → data/processed/<version>/
+特征 CSV（当前 XJTU 位于 data/interim/XJTU_data）+ 数据构建配置
+    → 现有构建 CLI 调用 data_build/，按 source.dataset 分发
+    → 逐 CSV 清洗、全轨迹归一化、按电池分组、物化相邻 pair
+    → data/processed/<version>/（只包含所选数据集的 split NPZ 与公共 YAML）
 
 训练数据版本 + 配置 + 可选上游模型资产
     → workflows/ 或现有 CLI
@@ -76,7 +87,8 @@
     → workflows/paper/ 生成 record/draw/ 图表和 record/note/ 分析
 ```
 
-上述阶段入口和 SOH 组件为目标设计。当前 synthetic 示例仍提供以下接入依据：
+上述 SOH 数据构建链已实现，其后的阶段入口和 SOH 训练组件仍为目标设计。
+当前 synthetic 示例提供以下训练接入依据：
 
 ```text
 数据构建配置 → SyntheticAdapter → 已保存的划分、统计量和数据清单
@@ -103,7 +115,7 @@ SOH_PyLUT/
 ├── configs/                       # 参数、组件组合和实验方案
 ├── data/
 │   ├── raw/                       # 外部输入文件
-│   ├── interim/                   # 可选的数据处理中间缓存
+│   ├── interim/                   # 当前特征 CSV 输入及可选中间缓存
 │   └── processed/                 # 训练、微调和后校准数据集
 ├── runs/                          # 各次运行的完整现场
 ├── record/
@@ -141,16 +153,10 @@ src/soh_pylut/
 │   │   ├── synthetic.py
 │   │   └── soh.py                  # SOH 流程接入现有 DatasetAdapter
 │   └── soh/
-│       ├── schema.py               # 统一字段、特征顺序、单位和标签定义
-│       ├── sources/
-│       │   ├── hust.py
-│       │   ├── mit.py
-│       │   ├── xjtu.py
-│       │   └── tju.py
-│       ├── cleaning.py
-│       ├── splits.py               # 固定划分、pair 和成员清单
-│       ├── normalization.py
-│       └── storage.py
+│       ├── schema.py               # 已实现：特征顺序与内存数据结构
+│       ├── processing.py           # 四种来源共用的 PIKAN 清洗与转换
+│       ├── splits.py               # 按 battery_id 分角色并计算 pair 成员位置
+│       └── storage.py              # 六字段 split NPZ 写入与读回
 ├── data/
 │   ├── datamodule.py                # 保留现有通用组件
 │   ├── datasets.py
@@ -281,11 +287,13 @@ workflows/
 
 保留 `configs/build_dataset.yaml`、`train.yaml`、`hpo.yaml`、`experiment.yaml` 四个公共入口。
 业务任务通过具名方案组合组件，不改写共享默认值。
-以下业务配置名称和新增目录为规划，只有消费接口实现后才可执行。
+当前 `dataset_build/XJTU.yaml` 已可作为组配置通过 `dlbuild-data dataset_build=XJTU`
+使用；它不继承 `/build_dataset`，不能直接当作 `--config-name` 主配置。
+下表其余尚不存在的业务配置名称和新增目录为规划，只有消费接口实现后才可执行。
 
 | 配置位置 | 目标职责与示例 |
 | --- | --- |
-| `dataset_build/` | 四源构建方案，如 `soh_four_source.yaml`；来源、清洗、数据版本、划分和归一化 |
+| `dataset_build/` | 已有 `synthetic.yaml` 和 SOH 的 `XJTU.yaml` 组配置；SOH 通过 source.dataset/root 选择来源，split.train/val/test 和 seed 决定电池划分 |
 | `data/` | 数据读取、视图、变换与组批，如 `hust_pairs.yaml`、各源方案和后校准 pair 方案 |
 | `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 的结构与 I/O 适配 |
 | `task/` | 监督目标、物理损失、优化器、scheduler 和后校准策略 |
@@ -314,42 +322,53 @@ workflows/
 ```text
 data/
 ├── raw/
-│   ├── HUST/
-│   ├── MIT/
-│   ├── XJTU/
-│   └── TJU/
-├── interim/
+│   ├── HUST_data/
+│   ├── MIT_data/
+│   ├── XJTU_data/
+│   └── TJU_data/
+├── interim/                        # 当前构建使用的已提取特征 CSV
+│   ├── HUST_data/
+│   ├── MIT_data/
+│   ├── XJTU_data/
+│   └── TJU_data/
 └── processed/
-    └── soh_four_source_v001/
+    └── <version>/                  # 一个来源的独立数据版本
         ├── dataset.yaml
-        ├── schema.yaml
-        ├── source_manifest.yaml
         ├── statistics.yaml
-        ├── normalization.yaml
-        ├── cleaning_report.csv
-        ├── batteries.csv
-        ├── samples.csv
-        ├── arrays/
-        └── split_views/
+        ├── train/train.npz
+        ├── val/val.npz
+        └── test/test.npz
 ```
 
-以上文件布局为 SOH Adapter 的目标格式，不改变其他 Adapter 的存储格式。
+`raw/` 的来源子目录是输入组织规划，不是当前已提供的数据或构建前提；
+`source.root` 才是实际输入目录。以上 `processed/` 是当前 SOH Adapter 的输出格式，
+不改变其他 Adapter 的存储格式。
 `dataset.yaml`、`statistics.yaml` 继续由公共 Builder 管理，
-SOH Adapter 写入自己的 schema、来源、清洗、归一化和索引等文件，读写双方保持一致。
+SOH Adapter 仅写入三个 split NPZ；没有单独的 schema、来源、清洗、归一化参数或索引文件。
 公共构建行为见 [data_build 模块文档](docs/Module_Description/data_build.md)。
 
 - `raw/` 是本项目接收的外部输入，可以是特征 CSV，不自动表示原始测试波形；保留来源文件，不原位清洗。
-- 训练、微调和后校准消费 `data/processed/<version>/`，不把 `interim/` 或论文表格当作权威数据集。
-- 数据版本保存原始行号、循环坐标、来源限定的电池 ID、特征顺序和 SOH 定义。
-- 各源采用明确的清洗规则；同电池 pair 不跨电池构建，清洗后的相邻语义和循环间隔需要可追溯。
+- 训练、微调和后校准以 `data/processed/<version>/` 为数据版本输入，具体消费组件仍需接入；
+  `interim/` 的特征 CSV 是构建输入，不替代固定划分后的版本，论文表格也不是训练依据。
+- pair 数组保存两个端点的原始行序；来源限定的 battery_id 和特征顺序仅在构建源码/内存中定义，
+  没有作为身份或 schema 字段落盘。仅凭 NPZ 不能直接开展逐电池或完整轨迹评价。
+- 四源共享基于 PIKAN 的清洗与转换；3σ 只判定健康特征和 capacity，不判定 cycle index。
+  来源类确定来源类型和容量基准，TJU 另按 CSV 父目录区分子集；每次构建只调用所选来源类。
+- 同一 CSV 内构造清洗后相邻 pair，不跨轨迹拼接；原始行序间隔可由两个 cycle_index 相减得到。
 - 划分和预处理参数在构建时固定，训练时不重新划分或重新拟合。
-- 参考主线的 pair 划分与其他电池级诊断协议分别保存，不用统一随机划分静默替代。
+- 当前先按来源限定的 battery_id 和配置比例/seed 分配整块电池角色，再构造角色内的 pair，
+  Train/Val/Test 电池及循环端点不交叉。比例针对电池数量，不再使用参考的 pair 级切分。
+  当前身份按来源和相对 CSV 路径确定，不自动识别被拆分为多个文件的同一物理电池。
 - 参考 per-CSV min-max 使用完整离线轨迹统计，与模板 train-only 统计量不是同一协议；
-  应显式记录统计拥有者、可用周期和适用范围，不能伪装成 train-only 或宣称在线可用。
-- 无标签视图不读取标签，不以读取标签后将损失权重设为零代替访问隔离；固定子集不重新改变原始 split。
+  当前只保存方法摘要，不保存极值，不能伪装成 train-only 或宣称在线可用。
+- `dataset.yaml` 保存配置和输出文件摘要，不包含来源 CSV 摘要、各角色电池名单或代码版本；
+  `statistics.yaml` 保存训练电池/pair 数量与已归一化摘要，不是标准化参数集。
+- 严格无标签视图、Test 访问封存和固定子集仍为后续要求；当前 Reader 一次读取三个角色的标签。
+  后续不能以读取标签后将损失权重设为零代替访问隔离，也不应重新改变原始 split。
 
 训练数据集仍保存在 `data/processed/`，不因增加 `record/` 归档修改现有数据根目录或路径保护。
-具体 SOH schema 和归一化落盘方式在组件实现中完善，不通过绕过公共 Builder 隐藏协议差异。
+具体数组契约、归一化范围、读取接口及验证边界见
+[SOH 数据组件](docs/Component_Description/soh_data.md)，不绕过公共 Builder 隐藏协议差异。
 
 ### 8.2 论文写作数据
 

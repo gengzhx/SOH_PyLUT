@@ -20,7 +20,19 @@
 
 ## 当前条目
 
-暂无。新增参考实现时，按下方模板建立独立条目；不要提交实际参考仓库。
+### `external-pikan-data` — PIKAN 数据处理参考
+
+- 本地路径：`reference_code/external/PhyLUT-SOH/reference_code/external/PIKAN`
+- 主要能力：四源特征 CSV 的共享清洗、SOH 换算、per-CSV 全轨迹 min-max 和相邻 pair 划分。
+- 关键入口：`dataloader/dataloader.py`，特别是 `DF.delete_3_sigma`、`read_one_csv`、`load_one_battery` 和 `load_all_battery`。
+- 来源：<https://github.com/USTC-AI4EEE/PIKAN>
+- 固定版本：`1e928242fa2e9aaab346eeace0febca735850e6a`；本次数据处理入口与该 HEAD 比较仅存在 CRLF 换行差异。
+- 许可证：`UNKNOWN`，未发现明确许可证文件；本项目按行为独立组织实现，不引入参考包作为运行依赖。
+- 对应阶段或用途：SOH 数据集创建，按用户配置的 `source.dataset/root` 每次构建一个来源。
+- 推荐参考模块：`data_build/adapters/soh.py` 与 `data_build/soh/` 的清洗、转换、容量映射和同电池相邻 pair 构造。
+- 不适用范围：不复制其 GPU 数据加载、训练循环、其他归一化方法、预制 `.pt` 数据或历史实验结果；不使用各训练脚本的固定测试名单替代用户三段比例。
+- 已知限制：原 loader 在当前 pandas 下存在整数列回写归一化浮点值的兼容性问题；源文件枚举顺序依赖文件系统。本项目用浮点数组承载结果，按相对路径排序，比例和 seed 来自配置。另外有意将 cycle index 排除出 3σ，并以 battery_id 隔离 Train/Val/Test，不再复刻参考的 pair 级切分或宣称历史成员逐项一致。
+- 检查状态：数据行为已按本地源码核对；四源 fixture 与真实 XJTU 构建读回已验证；许可兼容性仍为 `PENDING`，日期 2026-11-12，后续分发前由用户确认。
 
 ## 条目模板
 

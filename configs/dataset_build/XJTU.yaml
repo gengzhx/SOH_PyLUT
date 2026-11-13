@@ -1,0 +1,22 @@
+name: XJTU_01
+version: xjtu_battery_v002
+output_root: data/processed/${dataset_build.version}
+overwrite: false
+
+# 唯一的数据划分随机种子。
+seed: 42
+
+adapter:
+  _target_: soh_pylut.data_build.adapters.soh.SOHAdapter
+
+source:
+    dataset: "XJTU"
+    root: data/interim/XJTU_data
+
+# 比例按电池数量计算；同一块电池的全部循环和 pair 只属于一个子集。
+split:
+  train: 0.8
+  val: 0.1
+  test: 0.1
+
+statistics: {}

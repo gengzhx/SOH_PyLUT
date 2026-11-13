@@ -62,10 +62,14 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 - 任务专属的数据、模型、超参数和实验设置写入具名配置，不直接改写公共默认值。命令行覆盖可用于临时探索，需要长期复用的方案应保存为具名配置。
 - 只有公共接口、共享默认策略或基础能力发生变化时，才修改根级主配置。
 - 具名方案作为 Hydra 主配置使用时，通过 `--config-name` 显式选择；需要在根节点组合和覆盖字段时，声明 `# @package _global_`。
+- 将 `# @package _global_` 放在文件首行，早于路径等普通说明注释；当前 Hydra 可能因前置普通注释而忽略该指令，造成配置多嵌套一层。
 - 区分具名方案入口与组件组配置。同目录中已有的组件 YAML 不会自动成为完整任务入口，也不应统一添加 `_global_`。
 - 实验编排和 HPO 的具名配置仍然描述编排方案；实验 job 引用对应操作配置，每次实际训练最终使用训练配方并调用统一的 `run_train`。
 
-例如，现有 `configs/dataset_build/synthetic.yaml` 是由根级主配置选中的配置组成员；新增的完整数据构建方案可以放在同一目录，但应显式继承 `/build_dataset`，并在根级 `dataset_build` 节点下覆盖任务参数。
+例如，现有 `configs/dataset_build/synthetic.yaml` 和 `XJTU.yaml` 是由根级主配置选中的配置组成员，
+分别通过 `dataset_build=synthetic` 和 `dataset_build=XJTU` 使用，不能直接当作完整主配置。
+新增的完整数据构建方案可以放在同一目录，但应显式继承 `/build_dataset`，
+并在根级 `dataset_build` 节点下覆盖任务参数。
 
 ## 3. 默认训练配置
 
@@ -497,8 +501,8 @@ CLI 用它组合操作配置；HPO 用它组合训练配方，在写入 trial �
 新增数据构建任务时，在 `configs/dataset_build/` 下创建完整方案入口，例如：
 
 ```yaml
-# configs/dataset_build/my_dataset.yaml
 # @package _global_
+# configs/dataset_build/my_dataset.yaml
 
 defaults:
   - /build_dataset
@@ -519,6 +523,34 @@ dataset_build:
 ```bash
 uv run dlbuild-data --config-name=dataset_build/my_dataset --validate-only
 ```
+
+现有 SOH 配置组可以直接选择，不必另建主配置：
+
+```bash
+uv run dlbuild-data dataset_build=XJTU --validate-only
+```
+
+若需要独立命名的 SOH 构建入口，应先选择 SOH 组，再覆盖版本信息，而不是向
+默认 synthetic 的 `source/split/statistics` 映射混入另一种协议：
+
+```yaml
+# @package _global_
+# configs/dataset_build/my_xjtu.yaml（新增入口示例，当前不存在）
+
+defaults:
+  - /build_dataset
+  - override /dataset_build: XJTU
+  - _self_
+
+dataset_build:
+  name: my_xjtu
+  version: my_xjtu_v001
+```
+
+该入口继承 XJTU 组的来源、划分、统计摘要设置及拒绝覆盖策略，输出路径通过
+`${dataset_build.version}` 引用新版本。Synthetic 的比例位于 `split.ratios`，
+SOH 的比例直接位于 `split.train/val/test`，且针对电池数量；两者不通用。
+SOH 读取与归一化行为见 [SOH 数据组件](../Component_Description/soh_data.md)。
 
 ### 6.2 单次训练配方
 
@@ -552,8 +584,8 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 新增训练与搜索任务清单时，在 `configs/experiment/` 下继承 `/experiment`：
 
 ```yaml
-# configs/experiment/my_suite.yaml
 # @package _global_
+# configs/experiment/my_suite.yaml
 
 defaults:
   - /experiment
@@ -578,8 +610,8 @@ experiment:
 新增搜索方案时，在 `configs/hpo/` 下继承 `/hpo`：
 
 ```yaml
-# configs/hpo/my_search.yaml
 # @package _global_
+# configs/hpo/my_search.yaml
 
 defaults:
   - /hpo
@@ -657,6 +689,8 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 
 ### 8.1 已有配置与接口
 
+- 数据构建已有 SyntheticAdapter、SOHAdapter，前者生成示例宽表，后者按 `source.dataset/root`
+  选择四种来源之一并生成电池隔离的 pair 数组；当前 SOH 组配置只有 `XJTU.yaml`。
 - components 已实现 DataModule、Model 和 Task 的 Hydra 实例化及运行时依赖注入。
 - TemplateDataModule 从已有数据版本还原 Adapter 并调用 read_dataset，构建和缓存三个划分的 Dataset；不在训练时重新划分或拟合统计量。
 - 数据组件已支持有序 Compose 流水线、统计量注入、`transform: null` 和 `collate: null`。
@@ -671,6 +705,8 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 
 ### 8.2 当前限制与验证边界
 
+- SOH 构建可用不等于训练配方已接入；尚无匹配 pair 字典数组的 SOH 训练 Dataset 和配置。
+  其 per-CSV 全轨迹归一化已应用于产物，不应再套用 synthetic 的 StandardizeFeatures。
 - 当前 DataModule 一次读取三个划分并共用同一条变换流水线，没有内置训练专用随机增强或大数据懒加载策略。
 - 当前 SupervisedTask 要求非空且名称唯一的 Objective、标量均值损失及共同 batch 首维；异构输出或特殊归一化需要调整组件或替换 Task。
 - 指标快照只接受可转为 float 的标量，不自动对向量指标取平均。
