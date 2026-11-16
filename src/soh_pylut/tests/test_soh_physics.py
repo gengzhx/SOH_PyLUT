@@ -10,7 +10,7 @@ from torch import nn
 from soh_pylut.runners.components import build_model
 from soh_pylut.tasks.losses import physics_outputs, physics_pair_loss
 from soh_pylut.tasks.metrics import SOHRegressionMetric
-from soh_pylut.tasks.schedulers import WarmupCosineLR
+from soh_pylut.tasks.schedulers import build_warmup_cosine_lr
 from soh_pylut.utils.config import compose_config, to_plain_dict
 
 
@@ -120,16 +120,15 @@ def test_mape_preserves_fraction_and_reference_epsilon():
 
 def test_warmup_cosine_trace_and_state_restore():
     parameter = nn.Parameter(torch.ones(1))
-    optimizer = torch.optim.Adam([parameter], lr=0.002)
-    schedule = WarmupCosineLR(optimizer, total_epochs=200)
+    optimizer = torch.optim.Adam([parameter], lr=0.01)
+    schedule = build_warmup_cosine_lr(optimizer, total_epochs=200)
     rates = []
     for epoch in range(200):
         rates.append(optimizer.param_groups[0]["lr"])
-        position = max(epoch - 1, 0)
         expected = (
-            0.002 + (0.01 - 0.002) * position / 29 if position < 30
+            0.002 + (0.01 - 0.002) * epoch / 30 if epoch < 30
             else 0.0002 + 0.5 * (0.01 - 0.0002) * (
-                1 + np.cos(np.pi * (position - 30) / 170)
+                1 + np.cos(np.pi * (epoch - 30) / 170)
             )
         )
         assert rates[-1] == pytest.approx(expected)
@@ -138,12 +137,12 @@ def test_warmup_cosine_trace_and_state_restore():
         if epoch == 40:
             optimizer_state = optimizer.state_dict()
             scheduler_state = schedule.state_dict()
-            resumed_optimizer = torch.optim.Adam([nn.Parameter(torch.ones(1))], lr=0.002)
-            resumed = WarmupCosineLR(resumed_optimizer, total_epochs=200)
+            resumed_optimizer = torch.optim.Adam([nn.Parameter(torch.ones(1))], lr=0.01)
+            resumed = build_warmup_cosine_lr(resumed_optimizer, total_epochs=200)
             resumed_optimizer.load_state_dict(optimizer_state)
             resumed.load_state_dict(scheduler_state)
-    assert rates[0] == rates[1] == 0.002
-    assert rates[30] == 0.01
+    assert rates[0] == pytest.approx(0.002)
+    assert rates[30] == pytest.approx(0.01)
     assert 0.0002 < rates[-1] < 0.001
     resumed_optimizer.step()
     resumed.step()
@@ -152,8 +151,8 @@ def test_warmup_cosine_trace_and_state_restore():
 
 @pytest.mark.parametrize("epochs", [1, 2, 30])
 def test_short_smoke_scheduler_uses_finite_rates(epochs):
-    optimizer = torch.optim.Adam([nn.Parameter(torch.ones(1))], lr=0.002)
-    scheduler = WarmupCosineLR(optimizer, total_epochs=epochs)
+    optimizer = torch.optim.Adam([nn.Parameter(torch.ones(1))], lr=0.01)
+    scheduler = build_warmup_cosine_lr(optimizer, total_epochs=epochs)
     for _ in range(epochs):
         assert np.isfinite(optimizer.param_groups[0]["lr"])
         optimizer.step()

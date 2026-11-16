@@ -12,7 +12,7 @@ Lightning 手动优化；PINN 和 PIKAN 使用同一个 Task。
 | `src/soh_pylut/tasks/losses.py` | 输入自动微分和 pair 损失 |
 | `src/soh_pylut/tasks/physics_task.py` | 双优化器、训练日志及 scheduler 推进 |
 | `src/soh_pylut/tasks/metrics.py` | 所有基线共享的样本级回归指标 |
-| `src/soh_pylut/tasks/schedulers.py` | warmup/cosine 的参考 epoch 偏移 |
+| `src/soh_pylut/tasks/schedulers.py` | 基于 PyTorch 原生调度器的 warmup/cosine 组合工厂 |
 | `configs/task/soh_common.yaml` | 输出监督和 LR 调度的共享配置 |
 | `configs/task/soh_physics.yaml` | 双优化器及损失权重 |
 | `configs/model/soh_pinn.yaml`、`soh_pikan.yaml` | 两种网络组成 |
@@ -88,10 +88,10 @@ Task 的 `optimizer` 是 `solution`、`dynamics` 两个 `_partial_` 工厂的映
 checkpoint 由 Lightning 保存完整网络、两个 optimizer、scheduler 和 callback 状态，
 仍使用框架的 `<run_dir>/checkpoints/*.ckpt` 恢复接口。
 
-`WarmupCosineLR` 的预算来自配置，而不是早停后的实际 epoch 数。
-它保留参考的末轮推进语义：前两个训练 epoch 都用初始学习率，warmup 后
-转 cosine；最终训练 epoch 不保证恰好达到名义 final_lr。
-单轮 smoke 的学习率保持初始值，不为短测试构造不合法的 cosine 区间。
+`build_warmup_cosine_lr` 使用 PyTorch 原生 `LinearLR`、`CosineAnnealingLR` 与 `SequentialLR`
+组合实现线性 warmup 与余弦退火，预算来自配置而不是早停后的实际 epoch 数。
+optimizer 初始 `lr` 设为峰值学习率，从 `warmup_lr` 线性升至峰值后余弦衰减至 `final_lr`；
+当 `total_epochs <= warmup_epochs`（如单轮 smoke）时仅返回 `LinearLR`，避免退火区间长度非正。
 
 ## 5. 验证、测试和模型选择
 
@@ -115,7 +115,7 @@ DDMM 虽不参与推理，仍保存在物理模型 checkpoint 中。
 - data/PDE 的均值归约与单调项 sum 归约。
 - PINN/PIKAN 的 PDE 梯度均到达解网络和动力学网络。
 - KAN 输入一二阶导数的数值核对。
-- 参考 warmup/cosine 全预算数值轨迹与 scheduler 状态恢复。
+- 原生 warmup/cosine 全预算数值轨迹与 `SequentialLR` 状态恢复。
 - HUST fixture 的真实手动优化、两个 optimizer 的状态和完整 epoch 边界续训。
 - 物理模型在默认推理模式下完成验证、fixture 测试及 best checkpoint 重载。
 

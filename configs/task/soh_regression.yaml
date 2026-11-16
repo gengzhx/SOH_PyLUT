@@ -5,4 +5,4 @@ _target_: soh_pylut.tasks.supervised_task.SupervisedTask
 optimizer:
   _target_: torch.optim.Adam
   _partial_: true
-  lr: 0.002
+  lr: 0.01

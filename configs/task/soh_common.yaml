@@ -1,10 +1,10 @@
 lr_schedule:
   scheduler:
-    _target_: soh_pylut.tasks.schedulers.WarmupCosineLR
+    _target_: soh_pylut.tasks.schedulers.build_warmup_cosine_lr
     _partial_: true
     total_epochs: ${trainer.max_epochs}
     warmup_epochs: 30
-    peak_lr: 0.01
+    warmup_lr: 0.002
     final_lr: 0.0002
   interval: epoch
   frequency: 1

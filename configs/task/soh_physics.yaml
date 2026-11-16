@@ -7,7 +7,7 @@ optimizer:
   solution:
     _target_: torch.optim.Adam
     _partial_: true
-    lr: 0.002
+    lr: 0.01
   dynamics:
     _target_: torch.optim.Adam
     _partial_: true

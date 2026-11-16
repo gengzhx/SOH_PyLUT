@@ -175,6 +175,8 @@ def test_resume_restores_optimizers_scheduler_and_epoch(baseline_run, name):
     # 停止代替 epoch-boundary 恢复，两者在 Lightning 中不是同一契约。
     cfg["trainer"]["max_epochs"] = 1
     cfg["task"]["lr_schedule"]["scheduler"]["total_epochs"] = 3
+    # 确保每轮都更新 last.ckpt，不因单批 smoke 验证指标波动而跳过末轮保存。
+    cfg["callbacks"]["model_checkpoint"]["save_top_k"] = -1
     physics = name in ("pinn", "pikan")
     first = run_train(cfg, context=repository)
     cfg["run"]["ckpt_path"] = str(
@@ -192,8 +194,8 @@ def test_resume_restores_optimizers_scheduler_and_epoch(baseline_run, name):
     for optimizer in state["optimizer_states"]:
         assert all(item["step"].item() == 3 for item in optimizer["state"].values())
     assert state["lr_schedulers"][0]["last_epoch"] == 3
-    assert state["lr_schedulers"][0]["total_epochs"] == 3
-    assert state["optimizer_states"][0]["param_groups"][0]["lr"] == pytest.approx(0.006)
+    assert state["lr_schedulers"][0]["total_iters"] == 3
+    assert state["optimizer_states"][0]["param_groups"][0]["lr"] == pytest.approx(0.01)
     if physics:
         assert state["optimizer_states"][1]["param_groups"][0]["lr"] == 0.001
 
