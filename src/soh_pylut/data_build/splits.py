@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from sklearn.model_selection import train_test_split
 
-from .schema import SOHDataset, SOHSplit
+from .schema import SOHDataset, SOHSplit,BatteryData
 
 
 def create_pair_splits(
@@ -42,30 +42,18 @@ def create_pair_splits(
         battery_id: role for role, ids in groups.items() for battery_id in ids
     }
 
-    role_slices: dict[str, list[np.ndarray]] = {role: [] for role in groups}
-    offset = 0
+    role_batteries: dict[str, list[BatteryData]] = {role: [] for role in groups}
     for battery in dataset.batteries:
-        n_pairs = len(battery.x) - 1
-        if n_pairs > 0:
-            role = battery_roles[battery.battery_id]
-            role_slices[role].append(
-                np.arange(offset, offset + n_pairs, dtype=np.int64)
-            )
-            offset += n_pairs
-
-    # pair 保持文件和循环顺序；随机性只用于电池角色分配。
-    members = {
-        role: np.concatenate(slices) if slices else np.empty(0, dtype=np.int64)
-        for role, slices in role_slices.items()
-    }
+        role = battery_roles[battery.battery_id]
+        role_batteries[role].append(battery)
 
     return {
         role: SOHSplit(
-            dataset=dataset,
-            members=indices,
+            dataset_name=dataset.dataset,
+            batteries=tuple(role_batteries[role]),
             battery_ids=groups[role],
             random_state=seed,
             ratios=ratios,
         )
-        for role, indices in members.items()
+        for role in groups
     }

@@ -19,7 +19,7 @@ SOH 通过现有 Adapter 接口接入，不修改公共 Builder；`dataset.yaml`
 | `src/soh_pylut/data_build/adapters/soh.py`   | SOHAdapter 五阶段接入及四个来源适配器    |
 | `src/soh_pylut/data_build/processing.py`     | 四源共用的清洗、SOH 换算和归一化         |
 | `src/soh_pylut/data_build/schema.py`         | 内存中的轨迹、数据集、split 及特征顺序   |
-| `src/soh_pylut/data_build/splits.py`         | 电池角色分配和全局 pair 成员位置         |
+| `src/soh_pylut/data_build/splits.py`         | 电池角色分配及按角色归类轨迹             |
 | `src/soh_pylut/data_build/storage.py`        | 三个角色的六字段 NPZ 保存与读回          |
 | `src/soh_pylut/data/datasets.py`             | 六字段数组转换为训练样本字典，不二次处理 |
 | `configs/dataset_build/XJTU.yaml`            | 当前单来源配置示例，作为配置组成员使用   |
@@ -100,10 +100,9 @@ CLI 从仓库根目录执行，跨目录 Python 调用应明确输入路径。
 1. 对来源限定的唯一 battery_id 排序，以配置 seed 随机选取 Train 电池，
    `train_size=t/(t+v+s)`。
 2. 对剩余电池使用同一 seed 随机划分 Val/Test，`test_size=s/(v+s)`。
-3. 每块电池继承唯一角色；按文件顺序计算该角色在全局 pair 序列中的位置。
-   同一 battery_id 即使对应多条轨迹，这些轨迹和所有循环端点也只进入同一角色。
-4. 写入时先分别构造每条轨迹的相邻 pair，再拼接并按角色成员位置选择。
-   只保存选择后的数组，训练读取时不重新划分。
+3. 每块电池继承唯一角色；按文件顺序将属于该角色的轨迹归入对应的 `SOHSplit.batteries`。
+   同一 battery_id 即使对应多条轨迹，这些轨迹也只进入同一角色。
+4. 写入时按角色分别构造各自轨迹的相邻 pair 并直接落盘，训练读取时不重新划分。
 
 当前比例需要分配出三个非空电池组；电池数量不足时传播 sklearn 的异常，
 不自动退回有泄漏风险的 pair 级划分。整数分配遵循 sklearn：训练电池数向下
@@ -118,7 +117,7 @@ CSV 按相对路径排序，角色内部 pair 保持文件及循环顺序。
 
 当前 `battery_id` 为 `<来源>:<相对 CSV 路径去后缀>`，每个 CSV 作为一条轨迹。
 它不做物理电池身份去重；同一物理电池若以不同路径拆分为多个 CSV，
-不会自动合并到同组。`battery_ids`、角色成员位置、比例和 seed 在 `SOHSplit`
+不会自动合并到同组。`dataset_name`、`batteries`、`battery_ids`、比例和 seed 在 `SOHSplit`
 中保留到写入阶段，但不会随 NPZ 单独保存。
 
 根目录执行：
@@ -157,7 +156,7 @@ uv run dlbuild-data dataset_build=XJTU
 | `x1`、`x2`                     | `[P,17]` | float32，当前/下一条保留记录    |
 | `y1`、`y2`                     | `[P,1]`  | float32，SOH 比例值             |
 | `cycle_index1`、`cycle_index2` | `[P]`    | int64，归一化前的行序坐标       |
-| `battery_index`                  | `[P]`    | int64，所属电池轨迹的构建期编号 |
+| `battery_index`                  | `[P]`    | int64，所属电池轨迹在当前角色内的编号（从 `0` 开始） |
 
 `x` 的前 16 列为健康特征，最后一列为归一化后的行序循环坐标；
 `cycle_index1/2` 则保留未归一化的原始行序。
@@ -171,7 +170,7 @@ Builder 只将后者用于返回结果，不把这些元数据写入 `dataset.ya
 
 `dataset.yaml` 记录完整构建配置及三个 NPZ、`statistics.yaml` 的内容摘要，
 不记录原始 CSV 摘要、角色电池名单或逐轨迹归一化极值。
-各 split NPZ 中的 `battery_index` 可无歧义地切分出单条电池轨迹，但不额外落盘电池名字符串或对新输入复用同一套 min-max 参数。
+各 split NPZ 中的 `battery_index` 可无歧义地在当前角色内切分出单条电池轨迹，但不额外落盘电池名字符串或对新输入复用同一套 min-max 参数。
 
 最小读取示例：
 

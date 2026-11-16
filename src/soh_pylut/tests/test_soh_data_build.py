@@ -203,7 +203,7 @@ def test_splits_isolate_whole_batteries_and_honor_config(many_xjtu_batteries, ra
     dataset = many_xjtu_batteries
     splits = adapter.create_splits(dataset, ratios, seed=seed)
     total = sum(len(battery.x) - 1 for battery in dataset.batteries)
-    assert sum(len(split.members) for split in splits.values()) == total
+    assert sum(split.n_pairs for split in splits.values()) == total
 
     battery_ids = sorted({battery.battery_id for battery in dataset.batteries})
     expected_train, remaining = train_test_split(
@@ -224,15 +224,18 @@ def test_splits_isolate_whole_batteries_and_honor_config(many_xjtu_batteries, ra
             for battery in dataset.batteries
             if battery.battery_id in split.battery_ids
         )
-        assert len(split.members) == expected_count
+        assert split.n_pairs == expected_count
     for left, right in (("train", "val"), ("train", "test"), ("val", "test")):
         assert not set(splits[left].battery_ids) & set(splits[right].battery_ids)
 
     repeated = adapter.create_splits(dataset, ratios, seed=seed)
     for role in splits:
-        np.testing.assert_array_equal(splits[role].members, repeated[role].members)
-    combined = np.concatenate([split.members for split in splits.values()])
-    np.testing.assert_array_equal(np.sort(combined), np.arange(total))
+        assert [b.battery_id for b in splits[role].batteries] == [
+            b.battery_id for b in repeated[role].batteries
+        ]
+    assert sum(len(split.batteries) for split in splits.values()) == len(
+        dataset.batteries
+    )
 
 
 def test_multiple_trajectories_of_same_battery_stay_together(many_xjtu_batteries):
@@ -251,7 +254,7 @@ def test_multiple_trajectories_of_same_battery_stay_together(many_xjtu_batteries
         for battery in dataset.batteries
         if battery.battery_id in owner_split.battery_ids
     )
-    assert len(owner_split.members) == expected_count
+    assert owner_split.n_pairs == expected_count
 
 
 def test_too_few_batteries_never_fall_back_to_pair_splitting(many_xjtu_batteries):
@@ -302,7 +305,6 @@ def test_single_dataset_build_roundtrip(tmp_path, source_roots, dataset, monkeyp
     assert payload["statistics"]["dataset"] == dataset
     assert payload["statistics"]["n_train_pairs"] == result["split_counts"]["train"]
 
-    split_battery_indices = {}
     for role, arrays in payload["split"].items():
         count = result["split_counts"][role]
         assert arrays["x1"].shape == arrays["x2"].shape == (count, 17)
@@ -314,8 +316,7 @@ def test_single_dataset_build_roundtrip(tmp_path, source_roots, dataset, monkeyp
         assert arrays["battery_index"].dtype == np.int64
 
         battery_indices = arrays["battery_index"]
-        split_battery_indices[role] = set(battery_indices.tolist())
-        for battery_idx in split_battery_indices[role]:
+        for battery_idx in set(battery_indices.tolist()):
             mask = battery_indices == battery_idx
             c1 = arrays["cycle_index1"][mask]
             c2 = arrays["cycle_index2"][mask]
@@ -326,10 +327,6 @@ def test_single_dataset_build_roundtrip(tmp_path, source_roots, dataset, monkeyp
             *(torch.from_numpy(arrays[key]) for key in ("x1", "x2", "y1", "y2"))
         )
         assert len(tensor_dataset) == count
-
-    assert not (split_battery_indices["train"] & split_battery_indices["val"])
-    assert not (split_battery_indices["train"] & split_battery_indices["test"])
-    assert not (split_battery_indices["val"] & split_battery_indices["test"])
 
     with pytest.raises(FileExistsError):
         build_dataset_version(cfg, root=tmp_path)

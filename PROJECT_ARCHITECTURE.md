@@ -145,7 +145,7 @@ src/soh_pylut/
 │   │   └── soh.py                  # SOH 流程接入现有 DatasetAdapter
 │   ├── schema.py                   # 已实现：特征顺序与内存数据结构
 │   ├── processing.py               # 四种来源共用的 PIKAN 清洗与转换
-│   ├── splits.py                   # 按 battery_id 分角色并计算 pair 成员位置
+│   ├── splits.py                   # 按 battery_id 分角色并归类电池轨迹
 │   └── storage.py                  # 六字段 split NPZ 写入与读回
 ├── data/
 │   ├── datamodule.py               # 通用 DataModule

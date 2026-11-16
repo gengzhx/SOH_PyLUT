@@ -140,8 +140,8 @@ class SOHAdapter(DatasetAdapter):
         """返回训练成员摘要，不重新拟合全轨迹归一化参数。"""
         return {
             "schema_version": "soh-build-summary-v1",
-            "dataset": train_data.dataset.dataset,
-            "n_train_pairs": int(len(train_data.members)),
+            "dataset": train_data.dataset_name,
+            "n_train_pairs": train_data.n_pairs,
             "n_train_batteries": len(train_data.battery_ids),
             "normalization": {
                 "scope": "per-csv",

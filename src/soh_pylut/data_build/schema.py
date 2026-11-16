@@ -49,10 +49,14 @@ class SOHDataset:
 
 @dataclass
 class SOHSplit:
-    """整块电池所属的角色；members 是该角色在 pairs 表中的行位置。"""
+    """单个角色对应的电池轨迹切片与元数据。"""
 
-    dataset: SOHDataset
-    members: np.ndarray
+    dataset_name: str
+    batteries: tuple[BatteryData, ...]
     battery_ids: tuple[str, ...]
     random_state: int
     ratios: dict[str, float]
+
+    @property
+    def n_pairs(self) -> int:
+        return sum(max(len(battery.x) - 1, 0) for battery in self.batteries)

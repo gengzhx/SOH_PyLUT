@@ -9,53 +9,55 @@ import numpy as np
 
 from soh_pylut.utils.io import read_yaml
 
-from .schema import SOHSplit
+from .schema import BatteryData, SOHSplit
+
+
+def _build_pair_arrays(batteries: tuple[BatteryData, ...]) -> dict[str, np.ndarray]:
+    """为单个角色内的电池构造相邻循环对，不在电池边界拼接。"""
+    if not batteries:
+        return {
+            "x1": np.empty((0, 17), dtype=np.float32),
+            "x2": np.empty((0, 17), dtype=np.float32),
+            "y1": np.empty((0, 1), dtype=np.float32),
+            "y2": np.empty((0, 1), dtype=np.float32),
+            "cycle_index1": np.empty(0, dtype=np.int64),
+            "cycle_index2": np.empty(0, dtype=np.int64),
+            "battery_index": np.empty(0, dtype=np.int64),
+        }
+
+    return {
+        "x1": np.concatenate([b.x[:-1] for b in batteries]),
+        "x2": np.concatenate([b.x[1:] for b in batteries]),
+        "y1": np.concatenate([b.y[:-1] for b in batteries]),
+        "y2": np.concatenate([b.y[1:] for b in batteries]),
+        "cycle_index1": np.concatenate([b.cycle_index[:-1] for b in batteries]),
+        "cycle_index2": np.concatenate([b.cycle_index[1:] for b in batteries]),
+        "battery_index": np.concatenate(
+            [
+                np.full(max(len(b.x) - 1, 0), index, dtype=np.int64)
+                for index, b in enumerate(batteries)
+            ]
+        ),
+    }
+
 
 def write_soh_dataset(
     splits: dict[str, SOHSplit],
     output_root: Path,
 ) -> dict[str, Any]:
     """保存三个角色的 pair 数组。"""
-    batteries = splits["train"].dataset.batteries
-
-    # 每块电池先构造 pair，再拼接；不能在电池连接处生成伪相邻样本。
-    pair_arrays = {
-        "x1": np.concatenate([battery.x[:-1] for battery in batteries]),
-        "x2": np.concatenate([battery.x[1:] for battery in batteries]),
-        "y1": np.concatenate([battery.y[:-1] for battery in batteries]),
-        "y2": np.concatenate([battery.y[1:] for battery in batteries]),
-        "cycle_index1": np.concatenate(
-            [battery.cycle_index[:-1] for battery in batteries]
-        ),
-        "cycle_index2": np.concatenate(
-            [battery.cycle_index[1:] for battery in batteries]
-        ),
-        "battery_index": np.concatenate(
-            [
-                np.full(len(battery.x[:-1]), index, dtype=np.int64)
-                for index, battery in enumerate(batteries)
-            ]
-        ),
-    }
+    split_counts: dict[str, int] = {}
     for role, split in splits.items():
         directory = output_root / role
         directory.mkdir()
-        np.savez_compressed(
-            directory / f"{role}.npz",
-            **{
-                key: values[split.members]
-                for key, values in pair_arrays.items()
-            },
-        )
+        pair_arrays = _build_pair_arrays(split.batteries)
+        np.savez_compressed(directory / f"{role}.npz", **pair_arrays)
+        split_counts[role] = int(len(pair_arrays["x1"]))
 
-    split_counts = {
-        role: int(len(split.members)) for role, split in splits.items()
-    }
     return {
         "schema_version": "soh-dataset-v3",
         "split_counts": split_counts,
     }
-
 
 def read_soh_dataset(output_root: Path) -> dict[str, Any]:
     """读回已物化的三个角色及元数据，不重新读取或处理原始 CSV。"""
