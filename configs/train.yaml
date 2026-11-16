@@ -1,10 +1,10 @@
 defaults:
-  - data: synthetic
-  - model: mlp_medium
-  - task: regression
-  - trainer: default
+  - data: soh_hust_pairs
+  - model: soh_mlp
+  - task: soh_regression
+  - trainer: soh_smoke
   - callbacks:
-      - checkpoint
+      - soh_checkpoint
   - runtime: cpu
   - tracking: "off"
   - _self_

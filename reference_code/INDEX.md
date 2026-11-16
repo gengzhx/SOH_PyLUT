@@ -34,6 +34,29 @@
 - 已知限制：原 loader 在当前 pandas 下存在整数列回写归一化浮点值的兼容性问题；源文件枚举顺序依赖文件系统。本项目用浮点数组承载结果，按相对路径排序，比例和 seed 来自配置。另外有意将 cycle index 排除出 3σ，并以 battery_id 隔离 Train/Val/Test，不再复刻参考的 pair 级切分或宣称历史成员逐项一致。
 - 检查状态：数据行为已按本地源码核对；四源 fixture 与真实 XJTU 构建读回已验证；许可兼容性仍为 `PENDING`，日期 2026-11-12，后续分发前由用户确认。
 
+### `external-phylut-baselines` — PhyLUT-SOH 六模型基线
+
+- 本地路径：`reference_code/external/PhyLUT-SOH`
+- 主要能力：MLP/CNN/KAN/Transformer/PINN/PIKAN 的结构、初始化、前向、pair 物理损失、优化与验证指标语义。
+- 关键入口：源码为 `src/phylut_soh/` 下的 `modeling/r32_models.py`、`modeling/bspline_kan.py`、`tasks/r32_s01.py`、`experiments/r32_s01_engine.py`；配置为仓库根目录下的 `configs/global_contract/r32_reference_faithful_six_model.yaml`。
+- 来源：用户提供的本地 PhyLUT-SOH 项目；外部发布 URL 为 `UNKNOWN`，其模型行为来源另包含 <https://github.com/USTC-AI4EEE/PIKAN>。
+- 固定版本：`252a5751eadaf3baa0620a23d29d5417abcd57d1`，同时以下列关键文件 SHA-256 绑定本地实际内容。
+- 许可证：`UNKNOWN`，未发现参考根目录明确许可证；不复制其治理/训练引擎或引入参考包依赖，按行为独立组织实现，分发许可仍待确认。
+- 对应阶段或用途：HUST 六模型训练组件与 CPU 功能验证，仅样本级综合评价；不启动正式训练、搜索或逐电池评价。
+- 推荐参考模块：本项目 `modeling/soh/`、`modeling/layers/bspline_kan.py`、`tasks/soh/` 及 `configs/model/soh_*.yaml`。
+- 不适用范围：不迁移参考的独立 epoch 循环、Stage/Gate/FILE 编号、自动重试、历史结果、LUT、压缩、设备部署或论文数值；不替换本项目固定电池级 split。
+- 已知限制：本项目的电池级划分与参考原始协议不同；输入坐标为归一化行序，非物理时间；单调项使用 sum 并依赖批大小。固定 seed 前向一致不能代替正式收敛验证。
+- 检查状态：2026-11-13，Agent 已核对本地行为与关键文件摘要，并在相同 seed/输入下核对六模型 eval 预测及两物理模型的 u/u_x/u_t/F/f；均一致。CPU 功能测试通过，许可证兼容性与再分发授权仍为 `PENDING`，待用户确认。
+
+关键源码内容摘要：
+
+| 路径（相对 `src/phylut_soh/`） | SHA-256 |
+| --- | --- |
+| `modeling/r32_models.py` | `b9fa7f94f9cfd9a52616519dedf89b4d95ceb0eaa72c6385bb56cfa3638fbbb2` |
+| `modeling/bspline_kan.py` | `d2453a05dfe9198cedebc2e620f6c7634f51d9e1b3492a3aa4a29e4eee8e70a4` |
+| `tasks/r32_s01.py` | `60509690bf07b951941c9635fea7e34640d6e5eede963824e4210eeffe0148dd` |
+| `experiments/r32_s01_engine.py` | `36cf79444c8ff1b47666e7ce0e2d0596fa55c4608a85bf552ef212742ae63d59` |
+
 ## 条目模板
 
 下列字段全部必填；信息尚未确认时必须明确填写 `UNKNOWN` 或 `PENDING`，不得留空。

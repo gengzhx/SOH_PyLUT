@@ -6,10 +6,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .base import DatasetAdapter
-from ..soh.processing import process_csv
-from ..soh.schema import BatteryData, SOHDataset, SOHSplit
-from ..soh.splits import create_pair_splits
-from ..soh.storage import read_soh_dataset, write_soh_dataset
+from ..processing import process_csv
+from ..schema import BatteryData, SOHDataset, SOHSplit
+from ..splits import create_pair_splits
+from ..storage import read_soh_dataset, write_soh_dataset
 
 
 def _read_source(

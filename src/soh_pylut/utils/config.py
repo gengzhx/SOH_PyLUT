@@ -68,7 +68,7 @@ def compose_config(
 
     Args:
         config_dir: 配置搜索目录。
-        config_name: 主配置名称，例如 training/synthetic_mlp。
+        config_name: 主配置名称，例如 training/soh_mlp。
         overrides: Hydra 参数覆盖或组件选择表达式。
 
     Returns:

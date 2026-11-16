@@ -8,13 +8,16 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import optuna
+import pandas as pd
 from omegaconf import OmegaConf
 import pytest
 import torch
 
 from soh_pylut import cli
 from soh_pylut.data_build.builder import run_data_build
+from soh_pylut.data_build.schema import FEATURE_COLUMNS
 from soh_pylut.hpo.pruning import OptunaPruningCallback
 from soh_pylut.hpo.search_space import suggest_parameters
 from soh_pylut.runners import hpo
@@ -38,7 +41,7 @@ def hpo_config(repository):
     cfg = to_plain_dict(
         compose_config(
             repository.root / "configs",
-            config_name="hpo/synthetic_mlp",
+            config_name="hpo/soh_mlp",
         )
     )
     cfg["hpo"]["n_trials"] = 2
@@ -46,8 +49,8 @@ def hpo_config(repository):
     cfg["hpo"]["overrides"].extend(
         [
             "trainer.max_epochs=1",
-            "+trainer.enable_progress_bar=false",
-            "+trainer.enable_model_summary=false",
+            "trainer.enable_progress_bar=false",
+            "trainer.enable_model_summary=false",
         ]
     )
     return cfg
@@ -103,9 +106,9 @@ def training_stub(monkeypatch, repository):
 @pytest.mark.parametrize(
     "arguments, expected_trials, expected_study",
     [
-        ([], 20, "synthetic_mlp_lr"),
-        (["hpo.n_trials=3"], 3, "synthetic_mlp_lr"),
-        (["--config-name=hpo/synthetic_mlp"], 20, "synthetic_mlp_search"),
+        ([], 20, "soh_mlp_lr"),
+        (["hpo.n_trials=3"], 3, "soh_mlp_lr"),
+        (["--config-name=hpo/soh_mlp"], 20, "soh_mlp_search"),
     ],
 )
 def test_hpo_cli_loads_default_or_named_config(
@@ -270,8 +273,23 @@ def test_pruning_callback_reports_metric_and_prunes():
 
 
 def test_hpo_runs_real_training_and_saves_checkpoints(repository, hpo_config):
+    source = repository.root / "data" / "interim" / "HUST_data"
+    source.mkdir(parents=True)
+    for battery in range(6):
+        position = np.arange(12, dtype=np.float64)
+        frame = pd.DataFrame({
+            name: index + 1 + position * (index + 1) * 0.01 + battery * 0.03
+            for index, name in enumerate(FEATURE_COLUMNS)
+        })
+        frame["capacity"] = 1.1 * (0.99 - 0.005 * position - battery * 0.001)
+        frame.to_csv(source / f"battery-{battery}.csv", index=False)
+
     build_cfg = to_plain_dict(
-        compose_config(repository.root / "configs", config_name="build_dataset")
+        compose_config(
+            repository.root / "configs",
+            config_name="build_dataset",
+            overrides=[f"dataset_build.source.root={source}"],
+        )
     )
     build_cfg["dataset_build"]["overwrite"] = False
     run_data_build(build_cfg, context=repository)

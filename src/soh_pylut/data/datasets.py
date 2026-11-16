@@ -1,8 +1,7 @@
-"""将 SyntheticAdapter 的数组转换为逐样本训练数据。"""
+"""将六字段 SOH pair 数组接入通用 DataModule。"""
 
-from __future__ import annotations
-
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 import torch
@@ -10,51 +9,34 @@ from torch import Tensor
 from torch.utils.data import Dataset
 
 
-class SyntheticDataset(Dataset[dict[str, Tensor]]):
-    """读取 [sample_id, features..., target] 布局的二维数组。"""
+class SOHPairDataset(Dataset):
+    """读取已归一化 pair，不改变划分、样本顺序或数值。
+
+    输入为一个 split 的 pair NumPy 数组（含六核心字段及可选的 battery_index）；
+    输出为同名 Tensor 字典，另加 split 内从零开始的 sample_id。它不是电池身份。
+    """
 
     def __init__(
         self,
-        data: np.ndarray,
-        transform: (
-            Callable[[dict[str, Tensor]], dict[str, Tensor]] | None
-        ) = None,
+        data: Mapping[str, np.ndarray],
+        transform: Callable[..., Any] | None = None,
     ) -> None:
-        """转换数组类型，保存逐样本变换。
-
-        Args:
-            data: 形状为 [N, F + 2] 的单个划分数组。
-            transform: 接收并返回样本字典的可调用对象，可为 None。
-        """
-        # 落盘数组为 float64，不能直接沿用到默认 float32 模型。
-        self.features = torch.as_tensor(
-            data[:, 1:-1],
-            dtype=torch.float32,
-        )
-        self.targets = torch.as_tensor(
-            data[:, -1:],
-            dtype=torch.float32,
-        )
-        self.sample_ids = torch.as_tensor(
-            data[:, 0],
-            dtype=torch.int64,
-        )
+        keys = [
+            "x1", "x2", "y1", "y2", "cycle_index1", "cycle_index2"
+        ]
+        if "battery_index" in data:
+            keys.append("battery_index")
+        self.arrays = {
+            key: torch.from_numpy(data[key])
+            for key in keys
+        }
         self.transform = transform
 
     def __len__(self) -> int:
-        """返回当前划分的样本数量。"""
-        return self.features.shape[0]
+        return self.arrays["x1"].shape[0]
 
     def __getitem__(self, index: int) -> dict[str, Tensor]:
-        """返回包含 x、y、sample_id 的样本，并应用可选变换。"""
-        sample = {
-            "x": self.features[index],
-            "y": self.targets[index],
-            "sample_id": self.sample_ids[index],
-        }
-
-        return (
-            sample
-            if self.transform is None
-            else self.transform(sample)
-        )
+        """返回一个 pair；输入为 [17]，标签为 [1]，坐标为 int64 标量。"""
+        sample = {key: value[index] for key, value in self.arrays.items()}
+        sample["sample_id"] = torch.tensor(index, dtype=torch.int64)
+        return sample if self.transform is None else self.transform(sample)

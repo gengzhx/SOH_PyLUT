@@ -1,0 +1,14 @@
+_target_: soh_pylut.modeling.physics.PhysicsSOHModel
+input_key: x1
+output_key: y
+solution_u:
+  _target_: soh_pylut.modeling.mlp.SOHMLP
+  encoder_widths: [17, 60, 60, 32]
+  predictor_width: 32
+  output_dim: 1
+  dropout: 0.2
+  reset_solution: true
+dynamical_F:
+  _target_: soh_pylut.modeling.mlp.SinMLP
+  widths: [34, 60, 60, 1]
+  dropout: 0.2

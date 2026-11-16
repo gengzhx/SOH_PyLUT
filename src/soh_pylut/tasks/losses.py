@@ -1,49 +1,50 @@
-"""可配置的组合损失函数。"""
+"""PINN/PIKAN 的共同输入自动微分与 pair 物理损失。"""
 
-from __future__ import annotations
-
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Mapping
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 
 
-class WeightedSumLoss(nn.Module):
-    """对同一组预测和标签计算多个损失，并返回加权和。"""
+def physics_outputs(
+    solution: nn.Module, dynamics: nn.Module, features: Tensor
+) -> dict[str, Tensor]:
+    """从 [B,H+1] 计算 u/u_x/u_t/F/f；末列是归一化循环坐标。
 
-    def __init__(
-        self,
-        terms: Sequence[Mapping[str, Any]],
-    ) -> None:
-        """注册损失模块并保存固定权重。
+    保留输入导数到解网络参数的计算图，以使 PDE 损失训练两个网络。
+    支持外层 no_grad，不支持 inference_mode；普通评价无需调用它。
+    """
+    with torch.enable_grad():
+        inputs = features.detach().clone().requires_grad_(True)
+        u = solution(inputs)
+        gradient = torch.autograd.grad(u.sum(), inputs, create_graph=True)[0]
+        u_x, u_t = gradient[:, :-1], gradient[:, -1:]
+        dynamic = dynamics(torch.cat((inputs, u, u_x), dim=-1))
+        return {"u": u, "u_x": u_x, "u_t": u_t, "F": dynamic, "f": u_t - dynamic}
 
-        Args:
-            terms: 非空的损失项列表，每项包含：
-                weight：该损失项的权重。
-                loss_fn：已实例化、返回 batch 均值标量的损失模块。
-        """
-        super().__init__()
 
-        self.loss_fns = nn.ModuleList(
-            [term["loss_fn"] for term in terms]
-        )
-        self.weights: tuple[float, ...] = tuple(
-            term["weight"] for term in terms
-        )
+def physics_pair_loss(
+    solution: nn.Module,
+    dynamics: nn.Module,
+    batch: Mapping[str, Tensor],
+    alpha: float,
+    beta: float,
+) -> tuple[Tensor, dict[str, Tensor], Tensor]:
+    """计算 data + alpha*PDE + beta*sum(ReLU)，返回总损失、分项及 u1。
 
-    def forward(
-        self,
-        prediction: Tensor,
-        target: Tensor,
-    ) -> Tensor:
-        """返回各项损失的加权和，保留反向传播计算图。"""
-        weighted_losses: list[Tensor] = [
-            weight * loss_fn(prediction, target)
-            for weight, loss_fn in zip(
-                self.weights,
-                self.loss_fns,
-            )
-        ]
-
-        return torch.stack(weighted_losses).sum()
+    batch 使用 x1/x2[B,F]、y1/y2[B,1]。单调项保留参考的标签差乘积
+    和 sum 归约，不改成 mean 或除以循环间隔。
+    """
+    current = physics_outputs(solution, dynamics, batch["x1"])
+    following = physics_outputs(solution, dynamics, batch["x2"])
+    data = 0.5 * (
+        F.mse_loss(current["u"], batch["y1"])
+        + F.mse_loss(following["u"], batch["y2"])
+    )
+    pde = 0.5 * (current["f"].square().mean() + following["f"].square().mean())
+    monotonic = torch.relu(
+        (following["u"] - current["u"]) * (batch["y1"] - batch["y2"])
+    ).sum()
+    total = data + alpha * pde + beta * monotonic
+    return total, {"data": data, "pde": pde, "monotonic": monotonic}, current["u"]

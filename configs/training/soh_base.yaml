@@ -1,0 +1,27 @@
+# @package _global_
+defaults:
+  - /train
+  - override /data: soh_hust_pairs
+  - override /model: soh_mlp
+  - override /task: soh_regression
+  - override /trainer: soh_smoke
+  - override /runtime: cpu
+  - override /tracking: "off"
+  - override /callbacks:
+      - soh_checkpoint
+      - soh_early_stopping
+  - _self_
+
+run:
+  experiment: soh_baseline_smoke
+  seed: 0
+execution:
+  post_fit_test: false
+data:
+  dataloader:
+    train:
+      batch_size: 16
+    val:
+      batch_size: 32
+    test:
+      batch_size: 32

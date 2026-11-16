@@ -1,0 +1,26 @@
+_target_: soh_pylut.data.datamodule.TemplateDataModule
+dataset_root: data/processed/hust_battery_v001
+
+dataset:
+  _target_: soh_pylut.data.datasets.SOHPairDataset
+  _partial_: true
+
+# NPZ 已完成逐 CSV 归一化，训练时不再次拟合或标准化。
+transform: null
+collate: null
+
+dataloader:
+  num_workers: ${runtime.dataloader.num_workers}
+  pin_memory: ${runtime.dataloader.pin_memory}
+  train:
+    batch_size: 512
+    shuffle: true
+    drop_last: false
+  val:
+    batch_size: 512
+    shuffle: false
+    drop_last: false
+  test:
+    batch_size: 512
+    shuffle: false
+    drop_last: false

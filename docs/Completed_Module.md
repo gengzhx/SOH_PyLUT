@@ -43,7 +43,9 @@
 
 | 文档 | 对应组件 | 内容摘要 |
 | --- | --- | --- |
-| [soh_data.md](Component_Description/soh_data.md) | `data_build/adapters/soh.py`、`data_build/soh/` | 四源单独选择、清洗与 per-CSV 归一化、电池级划分、六字段 pair NPZ 读写，以及训练接入与追溯限制 |
+| [soh_data.md](Component_Description/soh_data.md) | `data_build/adapters/soh.py`、`data_build/{schema,processing,splits,storage}.py`、`data/datasets.py` | 四源单独选择、清洗与 per-CSV 归一化、电池级划分、六字段 pair NPZ 读写，以及训练接入与追溯限制 |
+| [soh_models.md](Component_Description/soh_models.md) | `data/datasets.py`、`modeling/{mlp,cnn,transformer,physics}.py`、`modeling/layers/`、`evaluation/baselines.py` | HUST 六模型、训练接入、样本级综合指标、最佳 checkpoint 评价、smoke 配方及导出 |
+| [soh_physics_training.md](Component_Description/soh_physics_training.md) | `tasks/{losses,physics_task,metrics,schedulers}.py`、`modeling/physics.py` | PINN/PIKAN 输入自动微分、pair 损失、双优化器、参考 LR、验证和恢复边界 |
 
 同一数据流程或紧密关联的组件可以集中说明，
 不要求为每个源码文件建立独立文档。

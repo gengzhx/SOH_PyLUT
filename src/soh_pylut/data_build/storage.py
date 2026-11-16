@@ -30,6 +30,12 @@ def write_soh_dataset(
         "cycle_index2": np.concatenate(
             [battery.cycle_index[1:] for battery in batteries]
         ),
+        "battery_index": np.concatenate(
+            [
+                np.full(len(battery.x[:-1]), index, dtype=np.int64)
+                for index, battery in enumerate(batteries)
+            ]
+        ),
     }
     for role, split in splits.items():
         directory = output_root / role

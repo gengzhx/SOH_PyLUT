@@ -1,0 +1,6 @@
+# @package _global_
+defaults:
+  - soh_base
+  - _self_
+run:
+  experiment: soh_mlp_smoke

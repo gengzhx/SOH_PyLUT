@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - soh_base
+  - override /model: soh_pikan
+  - override /task: soh_physics
+  - _self_
+run:
+  experiment: soh_pikan_smoke
+callbacks:
+  early_stopping:
+    patience: 21

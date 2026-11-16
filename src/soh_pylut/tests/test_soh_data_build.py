@@ -15,8 +15,8 @@ from torch.utils.data import TensorDataset
 
 from soh_pylut.data_build.adapters import soh
 from soh_pylut.data_build.builder import build_dataset_version
-from soh_pylut.data_build.soh.processing import process_csv
-from soh_pylut.data_build.soh.schema import FEATURE_COLUMNS
+from soh_pylut.data_build.processing import process_csv
+from soh_pylut.data_build.schema import FEATURE_COLUMNS
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import read_yaml
 
@@ -302,6 +302,7 @@ def test_single_dataset_build_roundtrip(tmp_path, source_roots, dataset, monkeyp
     assert payload["statistics"]["dataset"] == dataset
     assert payload["statistics"]["n_train_pairs"] == result["split_counts"]["train"]
 
+    split_battery_indices = {}
     for role, arrays in payload["split"].items():
         count = result["split_counts"][role]
         assert arrays["x1"].shape == arrays["x2"].shape == (count, 17)
@@ -309,19 +310,27 @@ def test_single_dataset_build_roundtrip(tmp_path, source_roots, dataset, monkeyp
         assert arrays["x1"].dtype == arrays["y1"].dtype == np.float32
         assert arrays["cycle_index1"].shape == arrays["cycle_index2"].shape == (count,)
         assert arrays["cycle_index1"].dtype == arrays["cycle_index2"].dtype == np.int64
+        assert arrays["battery_index"].shape == (count,)
+        assert arrays["battery_index"].dtype == np.int64
+
+        battery_indices = arrays["battery_index"]
+        split_battery_indices[role] = set(battery_indices.tolist())
+        for battery_idx in split_battery_indices[role]:
+            mask = battery_indices == battery_idx
+            c1 = arrays["cycle_index1"][mask]
+            c2 = arrays["cycle_index2"][mask]
+            assert np.all(c2 > c1)
+            np.testing.assert_array_equal(c2[:-1], c1[1:])
 
         tensor_dataset = TensorDataset(
             *(torch.from_numpy(arrays[key]) for key in ("x1", "x2", "y1", "y2"))
         )
         assert len(tensor_dataset) == count
 
+    assert not (split_battery_indices["train"] & split_battery_indices["val"])
+    assert not (split_battery_indices["train"] & split_battery_indices["test"])
+    assert not (split_battery_indices["val"] & split_battery_indices["test"])
+
     with pytest.raises(FileExistsError):
         build_dataset_version(cfg, root=tmp_path)
 
-
-def test_synthetic_builder_still_works(tmp_path):
-    cfg = compose_config(REPOSITORY_ROOT / "configs", config_name="build_dataset")
-    payload = to_plain_dict(cfg)["dataset_build"]
-    result = build_dataset_version(payload, root=tmp_path)
-    assert result["status"] == "success"
-    assert (Path(result["dataset_root"]) / "train" / "train.npy").is_file()

@@ -1,0 +1,16 @@
+defaults:
+  - soh_common
+  - _self_
+
+_target_: soh_pylut.tasks.physics_task.SOHPhysicsTask
+optimizer:
+  solution:
+    _target_: torch.optim.Adam
+    _partial_: true
+    lr: 0.002
+  dynamics:
+    _target_: torch.optim.Adam
+    _partial_: true
+    lr: 0.001
+alpha: 1.0
+beta: 1.0

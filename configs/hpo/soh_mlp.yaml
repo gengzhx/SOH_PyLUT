@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - /hpo@_here_
+  - _self_
+
+hpo:
+  study_name: soh_mlp_search
+  training_config: training/soh_mlp
+  n_trials: 20
+
+  search_space:
+    task.optimizer.lr:
+      type: float
+      low: 1.0e-4
+      high: 1.0e-2
+      log: true

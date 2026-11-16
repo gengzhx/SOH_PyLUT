@@ -1,5 +1,5 @@
 defaults:
-  - dataset_build: synthetic
+  - dataset_build: HUST
   - _self_
 
 print_summary: true

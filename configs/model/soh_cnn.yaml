@@ -1,0 +1,10 @@
+_target_: soh_pylut.modeling.adapters.BatchInputAdapter
+input_key: x1
+output_key: y
+network:
+  _target_: soh_pylut.modeling.cnn.SOHCNN
+  channels: [1, 8, 16, 24, 16, 8]
+  strides: [1, 2, 2, 1, 1]
+  pool_size: 5
+  kernel_size: 3
+  output_dim: 1

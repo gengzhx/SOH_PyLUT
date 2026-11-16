@@ -401,6 +401,11 @@ predictions = model(batch)
 
 当前 MLP 根据配置中的 input_key 读取特征，根据 output_key 返回预测。
 
+`modeling/adapters.py` 的 `BatchInputAdapter(network, input_key, output_key)`
+可复用该字典边界：内部 network 只接收 Tensor，适配器取指定 batch 字段，
+并将 Tensor 预测包装为指定输出键。适配器不计算 loss 或定义监督目标。
+具体使用实例见 [SOH 六模型](../Component_Description/soh_models.md)。
+
 新模型必须满足所选 Task 的输入输出接口。不匹配时，应通过模型 Adapter 或替换 Task 解决，不在 runner 中添加模型专属分支。
 
 Lightning 管理常规训练、验证和测试阶段的 train/eval 状态切换。Model 不负责：

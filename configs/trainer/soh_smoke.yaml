@@ -1,0 +1,9 @@
+# 所有 SOH 入口默认只做功能验证，不是正式训练预算。
+max_epochs: 1
+limit_train_batches: 1
+limit_val_batches: 1
+limit_test_batches: 1
+num_sanity_val_steps: 0
+enable_progress_bar: false
+enable_model_summary: false
+log_every_n_steps: 1

@@ -40,7 +40,7 @@ uv run dlbuild-data dataset_build.seed=42
 
 | 命令             | 默认主配置选择     | 当前状态                                                                            |
 | ---------------- | ------------------ | ----------------------------------------------------------------------------------- |
-| `dlbuild-data` | `build_dataset`  | CLI、Builder、SyntheticAdapter 和 SOHAdapter 均有实现；SOH 协议与验证见数据组件文档 |
+| `dlbuild-data` | `build_dataset`  | CLI、Builder 和 SOHAdapter 均有实现；SOH 协议与验证见数据组件文档 |
 | `dltrain`      | `train`          | 训练编排、组件构建、数据、模型、Task 和 tracking 均有实现；具体配置组合仍需运行验证 |
 | `dlrun`        | `experiment`     | 已接通 train/HPO 任务清单的串行编排，具体行为与验收边界见实验模块文档             |
 | `dlhpo`        | `hpo`            | 已接通 Optuna 搜索及统一训练入口；支持具名搜索配置，详见 HPO 文档                  |
@@ -50,7 +50,7 @@ uv run dlbuild-data dataset_build.seed=42
 
 单次训练的执行流程、组件契约及验收要求见 [run_train 模块文档](run_train.md)。
 
-数据构建默认选择 synthetic。现有 SOH 的 `XJTU.yaml` 是组配置，使用：
+数据构建默认选择 `HUST`。现有 SOH 的 `XJTU.yaml` 也是组配置，使用：
 
 ```bash
 uv run dlbuild-data dataset_build=XJTU --validate-only
@@ -62,11 +62,11 @@ uv run dlbuild-data dataset_build=XJTU --validate-only
 
 `cli.run_hpo()` 使用内部操作名 `hpo`，与公共默认配置 `hpo.yaml` 保持一致；
 `OPERATIONS["hpo"]` 分发到 `soh_pylut.runners.hpo.run_hpo`。
-具名方案通过 `dlhpo --config-name=hpo/synthetic_mlp` 选择，详见 [HPO 模块文档](run_hpo.md)。
+具名方案通过 `dlhpo --config-name=hpo/soh_mlp` 选择，详见 [HPO 模块文档](run_hpo.md)。
 
 `cli.run_experiment()` 使用内部操作名 `experiment`，默认加载 `experiment.yaml`；
 `OPERATIONS["experiment"]` 分发到 `soh_pylut.runners.experiment.run_experiment`。
-具名方案通过 `dlrun --config-name=experiment/synthetic_suite` 选择。
+具名方案通过 `dlrun --config-name=experiment/soh_baseline_smoke` 选择。
 `continue` 策略下即使正常返回，整体 `status: failed` 仍对应 CLI 退出码 `1`；详见 [实验编排模块文档](run_experiment.md)。
 
 ## 3. 参数解析

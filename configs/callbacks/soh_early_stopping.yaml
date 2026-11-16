@@ -1,0 +1,8 @@
+early_stopping:
+  _target_: lightning.pytorch.callbacks.EarlyStopping
+  monitor: val/y/mse
+  mode: min
+  min_delta: 0.0
+  # 参考条件 counter > 10，对应第 11 次未改善检查时停止。
+  patience: 11
+  check_on_train_epoch_end: false

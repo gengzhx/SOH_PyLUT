@@ -1,0 +1,26 @@
+# @package _global_
+defaults:
+  - /experiment
+  - _self_
+experiment:
+  name: soh_baseline_smoke
+  on_error: raise
+  jobs:
+    - name: mlp
+      type: train
+      config_name: training/soh_mlp
+    - name: cnn
+      type: train
+      config_name: training/soh_cnn
+    - name: kan
+      type: train
+      config_name: training/soh_kan
+    - name: transformer
+      type: train
+      config_name: training/soh_transformer
+    - name: pinn
+      type: train
+      config_name: training/soh_pinn
+    - name: pikan
+      type: train
+      config_name: training/soh_pikan

@@ -1,0 +1,27 @@
+_target_: soh_pylut.modeling.physics.PhysicsSOHModel
+input_key: x1
+output_key: y
+solution_u:
+  _target_: soh_pylut.modeling.layers.bspline_kan.BSplineKAN
+  widths: [17, 60, 60, 32, 32, 1]
+  grid_size: 5
+  spline_order: 3
+  scale_noise: 0.1
+  scale_base: 1.0
+  scale_spline: 1.0
+  enable_standalone_scale_spline: true
+  base_activation:
+    _target_: torch.nn.SiLU
+  grid_range: [-1.0, 1.0]
+dynamical_F:
+  _target_: soh_pylut.modeling.layers.bspline_kan.BSplineKAN
+  widths: [34, 60, 60, 1]
+  grid_size: 5
+  spline_order: 3
+  scale_noise: 0.1
+  scale_base: 1.0
+  scale_spline: 1.0
+  enable_standalone_scale_spline: true
+  base_activation:
+    _target_: torch.nn.SiLU
+  grid_range: [-1.0, 1.0]

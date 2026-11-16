@@ -1,9 +1,0 @@
-defaults:
-  - optimizer: adam
-  - lr_schedule: step
-  - _self_
-
-_target_: soh_pylut.tasks.supervised_task.SupervisedTask
-
-# 由具体任务预设或训练配方提供。
-outputs: ???

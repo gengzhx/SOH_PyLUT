@@ -6,19 +6,21 @@
 作为后续数据处理、模型复现、压缩、后校准和论文实验开发的架构参考。
 公共训练主干、框架接口和扩展约定见 [ARCHITECTURE.md](ARCHITECTURE.md)，不在本文重复定义。
 
-当前公共训练路径仍以 synthetic 回归示例为主。SOH 数据构建已实现按单个来源读取
-特征 CSV、清洗、转换、整块电池隔离、相邻 pair 持久化和读取；
-当前产物是三个角色的六字段 NPZ 和两个公共 YAML，不包含轨迹/电池索引表。
-SOH 专用训练 Dataset、模型、Task 和配方尚未接入。本文其余 SOH 目标架构尚未整体实现，
+公共训练路径已接入 SOH 六模型。SOH 数据构建支持
+按单个来源读取特征 CSV、清洗、转换、整块电池隔离、相邻 pair 持久化和读取；
+产物是三个角色的六字段 NPZ 和两个公共 YAML，不包含轨迹/电池索引表。
+SOH Dataset、六模型、物理 Task、smoke 配方和最佳 checkpoint 综合评价已实现。
+HUST 六模型已完成 CPU 单训练/验证批次功能验证，未开展正式训练或性能实验。
+本文其余 SOH 目标架构尚未整体实现，
 未明确列为当前实现的目录、模块和导出格式仍为规划，不代表验证已经通过。
 按实际开发需要逐步创建文件，不预先填充空目录、空组件或占位文档。
 
 | 范围 | 当前可确认的实现 | 目标设计 |
 | --- | --- | --- |
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
-| 数据构建 | 四种来源适配器支持独立构建，已有 XJTU 配置组；四源 fixture 构建通过，现有真实 XJTU 产物读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
-| 训练数据与模型 | synthetic 训练示例；SOH pair 数组可由 TensorDataset 消费，未接入训练配方 | 接入 SOH 训练数据组件、基础模型、物理训练及压缩表示 |
-| 阶段处理 | 尚未建立下文所述 `workflows/` | 在包外组织项目阶段入口，调用包内能力 |
+| 数据构建 | 四源适配器、XJTU/HUST 配置组；四源 fixture 通过，真实 XJTU 读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
+| 训练数据与模型 | SOH pair Dataset、六模型、监督/物理训练、HUST CPU smoke 已验证 | 单独确定正式训练预算和性能实验；压缩表示仍待实现 |
+| 阶段处理 | 基础训练复用 CLI，已有 `workflows/baseline/summarize.py` | 按需求增加包外阶段入口，调用包内能力 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
 实现存在不等于所有配置组合均已通过验证，框架支持范围以
@@ -33,7 +35,7 @@ SOH 专用训练 Dataset、模型、Task 和配方尚未接入。本文其余 SO
 | 阶段 | 能力范围 | 主要交付 |
 | --- | --- | --- |
 | 0 数据处理与创建 | XJTU、TJU、MIT、HUST 数据清洗、统一字段、固定划分和数据版本构建 | `data/processed/` 下可用于训练的数据集 |
-| 1 基础模型复现 | 先接入 MLP、PINN、PIKAN，再补齐 CNN、KAN、Transformer | 基础模型、训练配方和复现评价数据 |
+| 1 基础模型复现 | 六模型及功能验证已接入；正式训练与性能评价单独配置和确认 | 基础模型、训练配方和复现评价数据 |
 | 2 压缩方法复现 | 结构化剪枝、剪枝前后评价、微调、LUT 构建和量化 | 紧凑模型、LUT、量化表示及成本数据 |
 | 3 后校准训练复现 | 数据与物理后校准、标签预算和少电池场景 | 后校准模型资产和恢复效果数据 |
 | 4 论文实验复现 | 对比、消融、负对照、机制、动力学与统计分析 | 论文数据、图表和分析说明 |
@@ -50,8 +52,9 @@ SOH 专用训练 Dataset、模型、Task 和配方尚未接入。本文其余 SO
 归一化后组成 17 维输入；capacity 除以来源额定容量得到比例单位的 SOH。
 保存的 `x1/x2` 为 `[P,17]`、`y1/y2` 为 `[P,1]`，均为 float32；
 `cycle_index1/2` 为 `[P]` 的 int64 原始行序，不代表来源设备的实际循环编号。
-模型 batch 与输出接口仍需训练数据组件明确，不能把构建数组形状当作已接通的训练契约。
-物理训练将消费同电池相邻 pair，完整生命周期与逐电池评价仍需额外的轨迹/身份支持；
+训练 batch 保留六字段并增加 split 内 sample_id；模型返回 `y[B,1]`。
+普通模型训练及全部模型评价使用 x1/y1；物理训练消费同电池完整 pair。
+完整生命周期与逐电池评价仍需额外的轨迹/身份支持；
 当前 NPZ 不保存电池 ID 或轨迹边界。详细协议见 [SOH 数据组件](docs/Component_Description/soh_data.md)。
 
 四源数据准备不自动意味着执行四数据集与全部模型、压缩因素的笛卡尔积。
@@ -87,26 +90,15 @@ SOH 专用训练 Dataset、模型、Task 和配方尚未接入。本文其余 SO
     → workflows/paper/ 生成 record/draw/ 图表和 record/note/ 分析
 ```
 
-上述 SOH 数据构建链已实现，其后的阶段入口和 SOH 训练组件仍为目标设计。
-当前 synthetic 示例提供以下训练接入依据：
-
-```text
-数据构建配置 → SyntheticAdapter → 已保存的划分、统计量和数据清单
-    → TemplateDataModule → SyntheticDataset → 特征变换 → DictCollator
-    → MLPRegressor → SupervisedTask / OutputObjective
-    → run_train → 模型选择、测试与本地结果
-
-搜索配置 → run_hpo → synthetic 训练配置 → run_train
-实验配置 → run_experiment → train / hpo job → 共用上述入口
-```
-
-当前 synthetic 示例 batch 的 `x` 为 `[B, F]`、`y` 为 `[B, 1]`，均使用 `float32`，
-`sample_id` 为整型标识；`MLPRegressor` 使用 ReLU 隐藏层。
-这些是模板行为，不代表 SOH 模型已经复现；目标模型的激活、初始化、损失和优化语义需独立对齐。
+上述 SOH 构建及六模型训练链已实现，SOH 配方默认仅执行 smoke。
+`run_experiment` 保存各 job 配置；`workflows/baseline/summarize.py` 调用
+`evaluation/baselines.py`，使用原 Task 重算最佳 checkpoint 的样本级指标。
+压缩、后校准、论文导出及模型资产导出仍为目标设计。SOH 六模型的激活、初始化、损失和
+优化语义已独立对齐，组件及验证边界见 [SOH 六模型](docs/Component_Description/soh_models.md)。
 
 ## 4. 项目根目录
 
-以下为目标职责结构，保留现有目录及 synthetic 示例，不因架构规划搬迁已有运行结果。
+以下为目标职责结构，不因架构规划搬迁已有运行结果。
 
 ```text
 SOH_PyLUT/
@@ -147,50 +139,41 @@ SOH_PyLUT/
 src/soh_pylut/
 ├── cli.py
 ├── data_build/
-│   ├── builder.py                  # 保留公共构建流程
+│   ├── builder.py                  # 公共构建流程
 │   ├── adapters/
 │   │   ├── base.py
-│   │   ├── synthetic.py
 │   │   └── soh.py                  # SOH 流程接入现有 DatasetAdapter
-│   └── soh/
-│       ├── schema.py               # 已实现：特征顺序与内存数据结构
-│       ├── processing.py           # 四种来源共用的 PIKAN 清洗与转换
-│       ├── splits.py               # 按 battery_id 分角色并计算 pair 成员位置
-│       └── storage.py              # 六字段 split NPZ 写入与读回
+│   ├── schema.py                   # 已实现：特征顺序与内存数据结构
+│   ├── processing.py               # 四种来源共用的 PIKAN 清洗与转换
+│   ├── splits.py                   # 按 battery_id 分角色并计算 pair 成员位置
+│   └── storage.py                  # 六字段 split NPZ 写入与读回
 ├── data/
-│   ├── datamodule.py                # 保留现有通用组件
-│   ├── datasets.py
+│   ├── datamodule.py               # 通用 DataModule
+│   ├── datasets.py                 # 已实现：SOH 相邻 pair；单循环/轨迹视图按需扩展
 │   ├── transforms.py
 │   ├── collate.py
-│   └── soh/
-│       ├── datasets.py             # 单循环、相邻循环对、完整轨迹
-│       ├── datamodule.py
-│       ├── transforms.py
-│       └── views.py                # 标签预算、无标签和少电池视图
+│   └── views.py                    # 规划：标签预算、无标签和少电池视图
 ├── modeling/
-│   ├── mlp.py                      # 保留模板 MLP
+│   ├── adapters.py                 # 已实现：张量网络到字典 I/O 的轻量适配
 │   ├── loading.py                  # 上游权重初始化，按需实现
 │   ├── layers/
 │   │   ├── bspline_kan.py
 │   │   ├── lut.py                  # 查表、插值和边界处理
 │   │   └── quantization.py         # 硬量化与 STE 基础算子
-│   └── soh/
-│       ├── mlp.py
-│       ├── cnn.py
-│       ├── transformer.py
-│       ├── kan.py
-│       ├── pinn.py
-│       ├── pikan.py
-│       ├── compact_pikan.py        # active-edge 紧凑表示
-│       └── lut_pikan.py
+│   ├── mlp.py
+│   ├── cnn.py
+│   ├── transformer.py
+│   ├── physics.py                  # 已实现：PINN/PIKAN 共用双网络容器
+│   ├── compact_pikan.py            # active-edge 紧凑表示
+│   └── lut_pikan.py
 ├── tasks/
 │   ├── supervised_task.py
 │   ├── objectives.py
-│   ├── losses.py
-│   └── soh/
-│       ├── physics_task.py
-│       ├── postcalibration_task.py
-│       └── losses.py
+│   ├── physics_task.py
+│   ├── metrics.py                  # 已实现：样本级回归统计
+│   ├── schedulers.py               # 已实现：参考 warmup/cosine 语义
+│   ├── postcalibration_task.py
+│   └── losses.py                   # 已实现：PINN/PIKAN 输入自动微分与 pair 物理损失
 ├── compression/
 │   ├── pruning.py                  # 重要性、mask 和紧凑图转换
 │   ├── domains.py                  # 训练数据上的激活域采集
@@ -199,6 +182,7 @@ src/soh_pylut/
 │   ├── cost.py
 │   └── artifacts.py                # 压缩资产的保存与读取
 ├── evaluation/
+│   ├── baselines.py                # 已实现：最佳权重评价、实验综合指标汇总
 │   ├── regression.py
 │   ├── dynamics.py
 │   ├── statistics.py
@@ -214,6 +198,7 @@ src/soh_pylut/
 
 该结构划分职责，不要求一文件一组件。PINN、PIKAN 的公共网络和物理计算、
 不同后校准方法的共同优化步骤应复用，只有确有差异时才拆分实现。
+KAN 直接由 `modeling/layers/bspline_kan.py` 和模型配置组合，不重复包装。
 
 ### 5.2 生产者与消费者边界
 
@@ -287,21 +272,23 @@ workflows/
 
 保留 `configs/build_dataset.yaml`、`train.yaml`、`hpo.yaml`、`experiment.yaml` 四个公共入口。
 业务任务通过具名方案组合组件，不改写共享默认值。
-当前 `dataset_build/XJTU.yaml` 已可作为组配置通过 `dlbuild-data dataset_build=XJTU`
-使用；它不继承 `/build_dataset`，不能直接当作 `--config-name` 主配置。
-下表其余尚不存在的业务配置名称和新增目录为规划，只有消费接口实现后才可执行。
+当前 `dataset_build/XJTU.yaml`、`HUST.yaml` 可作为组配置通过
+`dlbuild-data dataset_build=XJTU` 或 `dataset_build=HUST` 使用；
+它们不继承 `/build_dataset`，不能直接当作 `--config-name` 主配置。
+下表注明“已有”的为实际入口，其余尚不存在的配置名称和目录仍为规划，
+只有消费接口实现后才可执行。
 
 | 配置位置 | 目标职责与示例 |
 | --- | --- |
-| `dataset_build/` | 已有 `synthetic.yaml` 和 SOH 的 `XJTU.yaml` 组配置；SOH 通过 source.dataset/root 选择来源，split.train/val/test 和 seed 决定电池划分 |
-| `data/` | 数据读取、视图、变换与组批，如 `hust_pairs.yaml`、各源方案和后校准 pair 方案 |
+| `dataset_build/` | 已有 XJTU、HUST 组配置；SOH 通过 source.dataset/root 选择来源，split.train/val/test 和 seed 决定电池划分 |
+| `data/` | 已有 `soh_hust_pairs.yaml`；其他来源、权限视图和后校准方案按需求扩展 |
 | `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 的结构与 I/O 适配 |
-| `task/` | 监督目标、物理损失、优化器、scheduler 和后校准策略 |
-| `training/` | 完整训练配方，如 `soh_mlp.yaml`、`soh_pinn.yaml`、`soh_pikan.yaml`、`pruned_finetune.yaml`、`lut_data_calibration.yaml`、`lut_physics_calibration.yaml` |
+| `task/` | 已有 SOH common/regression/physics 配置；后校准策略仍为目标 |
+| `training/` | 已有六个 `soh_<model>.yaml`，继承 SOH 基础配方，默认仅 smoke；微调与后校准配方仍为目标 |
 | `hpo/` | PINN/PIKAN 的搜索空间、顺序、选择规则和预算 |
 | `compression/` | `structured_pruning.yaml`、`float_lut.yaml`、`quantized_lut.yaml` 等阶段转换方案 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
-| `experiment/` | 训练、搜索、对比、消融和多 seed 成员清单 |
+| `experiment/` | 已有 `soh_baseline_smoke.yaml` 六模型清单；正式对比、搜索、消融和多 seed 仍待明确 |
 | `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |
 | `runtime/`、`tracking/` | 运行资源、设备精度和记录方式 |
 
@@ -448,7 +435,7 @@ Git 管理与本地保存分开：代码、配置、文档、索引、manifest �
 [模块与组件文档索引](docs/Completed_Module.md)。
 
 验证沿用 `src/soh_pylut/tests/`，按数据、模型、物理训练、压缩、后校准、评价和端到端路径补充。
-保留 synthetic 示例作为框架回归基线，公共契约用参数化测试覆盖，不为每个模型复制测试框架。
+公共契约用参数化测试覆盖，不为每个模型复制测试框架。
 每种能力先验证样本、前向、梯度、序列化与小规模正式路径，再执行对应完整实验；
 工程闭环通过不能代替复现效果或论文统计结论。
 训练与离线评价保持一致的指标定义、单位和聚合语义，样本级与逐电池结果分别记录。

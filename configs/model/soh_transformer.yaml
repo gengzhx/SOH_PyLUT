@@ -1,0 +1,12 @@
+_target_: soh_pylut.modeling.adapters.BatchInputAdapter
+input_key: x1
+output_key: y
+network:
+  _target_: soh_pylut.modeling.transformer.SOHTransformer
+  d_model: 32
+  nhead: 4
+  num_layers: 1
+  dim_feedforward: 128
+  activation: gelu
+  dropout: 0.1
+  output_dim: 1

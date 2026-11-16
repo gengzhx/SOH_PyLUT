@@ -70,8 +70,8 @@ uv run dlhpo
 
 ```yaml
 hpo:
-  study_name: synthetic_mlp_lr
-  training_config: training/synthetic_mlp
+  study_name: soh_mlp_lr
+  training_config: training/soh_mlp
   n_trials: 20
 
   objective: selection.best_score
@@ -97,7 +97,7 @@ hpo:
 | 字段 | 含义 |
 | --- | --- |
 | `study_name` | 搜索名称，不覆盖单次训练的 `run.experiment` |
-| `training_config` | 训练配方名称，例如 `training/synthetic_mlp` |
+| `training_config` | 训练配方名称，例如 `training/soh_mlp` |
 | `n_trials` | 最多尝试的 trial 数，包含剪枝尝试 |
 | `objective` | 优化指标在 `TrainResult` 中的点路径 |
 | `direction` | 优化方向：`minimize` 或 `maximize` |
@@ -177,7 +177,7 @@ Hydra 组合配置时，`search_space` 及其中的参数规格都是按字段�
 下面的命令先用 `null` 重置，再设置只搜索学习率的分类空间；它只组合并输出配置，不执行训练：
 
 ```bash
-uv run dlhpo --config-name=hpo/synthetic_mlp \
+uv run dlhpo --config-name=hpo/soh_mlp \
   hpo.search_space=null \
   'hpo.search_space={task.optimizer.lr:{type:categorical,choices:[0.001,0.01]}}' \
   --validate-only

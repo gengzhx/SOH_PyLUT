@@ -1,0 +1,33 @@
+lr_schedule:
+  scheduler:
+    _target_: soh_pylut.tasks.schedulers.WarmupCosineLR
+    _partial_: true
+    total_epochs: ${trainer.max_epochs}
+    warmup_epochs: 30
+    peak_lr: 0.01
+    final_lr: 0.0002
+  interval: epoch
+  frequency: 1
+outputs:
+  - _target_: soh_pylut.tasks.objectives.OutputObjective
+    name: y
+    target: y1
+    loss_fn:
+      _target_: torch.nn.MSELoss
+      reduction: mean
+    metrics:
+      mae:
+        _target_: soh_pylut.tasks.metrics.SOHRegressionMetric
+        metric: mae
+      mape:
+        _target_: soh_pylut.tasks.metrics.SOHRegressionMetric
+        metric: mape
+      mse:
+        _target_: soh_pylut.tasks.metrics.SOHRegressionMetric
+        metric: mse
+      rmse:
+        _target_: soh_pylut.tasks.metrics.SOHRegressionMetric
+        metric: rmse
+      count:
+        _target_: soh_pylut.tasks.metrics.SOHRegressionMetric
+        metric: count

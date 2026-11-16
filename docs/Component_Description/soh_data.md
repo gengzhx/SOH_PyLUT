@@ -8,20 +8,22 @@
 
 公共构建接口与文件提交机制见 [data_build 模块文档](../Module_Description/data_build.md)。
 SOH 通过现有 Adapter 接口接入，不修改公共 Builder；`dataset.yaml` 和
-`statistics.yaml` 仍由 Builder 写入。当前交付是已归一化的 pair 数组，
-不包含 SOH 专用训练 Dataset、DataModule、完整轨迹视图或后校准数据权限视图。
+`statistics.yaml` 仍由 Builder 写入。构建交付是已归一化的 pair 数组；
+`SOHPairDataset` 已接入通用 DataModule，见 [SOH 六模型](soh_models.md)。
+当前不包含专用 DataModule、完整轨迹视图或后校准数据权限视图。
 
 ## 2. 源码与调用关系
 
-| 路径                                           | 职责                                   |
-| ---------------------------------------------- | -------------------------------------- |
-| `src/soh_pylut/data_build/adapters/soh.py`   | SOHAdapter 五阶段接入及四个来源适配器  |
-| `src/soh_pylut/data_build/soh/processing.py` | 四源共用的清洗、SOH 换算和归一化       |
-| `src/soh_pylut/data_build/soh/schema.py`     | 内存中的轨迹、数据集、split 及特征顺序 |
-| `src/soh_pylut/data_build/soh/splits.py`     | 电池角色分配和全局 pair 成员位置       |
-| `src/soh_pylut/data_build/soh/storage.py`    | 三个角色的六字段 NPZ 保存与读回        |
-| `configs/dataset_build/XJTU.yaml`            | 当前单来源配置示例，作为配置组成员使用 |
-| `src/soh_pylut/tests/test_soh_data_build.py` | 四源 fixture、清洗、划分及构建读回测试 |
+| 路径                                           | 职责                                     |
+| ---------------------------------------------- | ---------------------------------------- |
+| `src/soh_pylut/data_build/adapters/soh.py`   | SOHAdapter 五阶段接入及四个来源适配器    |
+| `src/soh_pylut/data_build/processing.py`     | 四源共用的清洗、SOH 换算和归一化         |
+| `src/soh_pylut/data_build/schema.py`         | 内存中的轨迹、数据集、split 及特征顺序   |
+| `src/soh_pylut/data_build/splits.py`         | 电池角色分配和全局 pair 成员位置         |
+| `src/soh_pylut/data_build/storage.py`        | 三个角色的六字段 NPZ 保存与读回          |
+| `src/soh_pylut/data/datasets.py`             | 六字段数组转换为训练样本字典，不二次处理 |
+| `configs/dataset_build/XJTU.yaml`            | 当前单来源配置示例，作为配置组成员使用   |
+| `src/soh_pylut/tests/test_soh_data_build.py` | 四源 fixture、清洗、划分及构建读回测试   |
 
 调用关系为：
 
@@ -57,7 +59,9 @@ XJTU 使用 2.0 Ah，HUST/MIT 使用
 5. 将容量除以来自来源适配器的额定容量，得到比例单位的 SOH。
 6. 对 16 个健康特征和循环坐标，在每个 CSV 清洗后的完整轨迹上做 min-max：
 
-$$x'=2\frac{x-x_{\min}}{x_{\max}-x_{\min}}-1$$
+$$
+x'=2\frac{x-x_{\min}}{x_{\max}-x_{\min}}-1
+$$
 
 计算使用 float64，最终输入和标签保存为 float32。不增加平滑、标签截断、
 epsilon、常数列替代或额外 clip。零极差在当前实现中传播浮点运算错误。
@@ -82,9 +86,11 @@ epsilon、常数列替代或额外 clip。零极差在当前实现中传播浮�
 字段。`source` 只需 `dataset` 和 `root`；`dataset` 使用精确的
 `XJTU`、`HUST`、`MIT`、`TJU` 名称。
 
-当前只有 `XJTU.yaml` 这一份 SOH 组配置，输入目录为 `data/interim/XJTU_data`；
-其他三个来源已有适配器，但没有同名配置组文件。切换来源需同时设置
-`source.dataset/root` 和独立的数据版本，不能直接使用不存在的 `dataset_build=HUST` 等配置。
+当前有 `XJTU.yaml`、`HUST.yaml` SOH 构建组配置，输入目录分别为
+`data/interim/XJTU_data`、`data/interim/HUST_data`。
+MIT/TJU 已有适配器，但没有同名配置组文件。切换来源需同时设置
+`source.dataset/root` 和独立的数据版本，不能直接使用不存在的
+`dataset_build=MIT` 或 `dataset_build=TJU` 配置。
 相对 `source.root` 由当前工作目录解释，Builder 不会根据其 `root` 参数重定位输入目录；
 CLI 从仓库根目录执行，跨目录 Python 调用应明确输入路径。
 
@@ -143,14 +149,15 @@ uv run dlbuild-data dataset_build=XJTU
 ```
 
 每条内存轨迹 `BatteryData` 包含 `battery_id`、`x[T,17]`、`y[T,1]` 和
-`cycle_index[T]`；它不是单独落盘的轨迹文件。各 split NPZ 只提供以下六个数组，
+`cycle_index[T]`；它不是单独落盘的轨迹文件。各 split NPZ 提供以下七个数组，
 其中 `P` 为该角色的 pair 数量：
 
-| 字段                               | 形状       | dtype / 含义                  |
-| ---------------------------------- | ---------- | ----------------------------- |
-| `x1`、`x2`                     | `[P,17]` | float32，当前/下一条保留记录  |
-| `y1`、`y2`                     | `[P,1]`  | float32，SOH 比例值           |
-| `cycle_index1`、`cycle_index2` | `[P]`    | int64，归一化前的行序坐标     |
+| 字段                               | 形状       | dtype / 含义                    |
+| ---------------------------------- | ---------- | ------------------------------- |
+| `x1`、`x2`                     | `[P,17]` | float32，当前/下一条保留记录    |
+| `y1`、`y2`                     | `[P,1]`  | float32，SOH 比例值             |
+| `cycle_index1`、`cycle_index2` | `[P]`    | int64，归一化前的行序坐标       |
+| `battery_index`                  | `[P]`    | int64，所属电池轨迹的构建期编号 |
 
 `x` 的前 16 列为健康特征，最后一列为归一化后的行序循环坐标；
 `cycle_index1/2` 则保留未归一化的原始行序。
@@ -164,7 +171,7 @@ Builder 只将后者用于返回结果，不把这些元数据写入 `dataset.ya
 
 `dataset.yaml` 记录完整构建配置及三个 NPZ、`statistics.yaml` 的内容摘要，
 不记录原始 CSV 摘要、角色电池名单或逐轨迹归一化极值。
-仅凭产物不能直接恢复 pair 的电池归属、轨迹边界或对新输入复用同一套 min-max 参数。
+各 split NPZ 中的 `battery_index` 可无歧义地切分出单条电池轨迹，但不额外落盘电池名字符串或对新输入复用同一套 min-max 参数。
 
 最小读取示例：
 
@@ -183,16 +190,18 @@ dataset = TensorDataset(
 )
 ```
 
-普通监督模型可以使用 x1/y1，物理模型可以使用完整 pair。后续训练组件需要
-匹配这种字典数组格式，不能直接套用 `SyntheticDataset` 的二维宽表索引。
+普通监督模型使用 x1/y1，物理模型训练使用完整 pair，六模型评价统一使用 x1/y1。
+`SOHPairDataset` 已匹配这种字典数组格式。
 
 读取结果的键为 `split`、`statistics`、`manifest` 和 `dataset_root`，最后一项是
 `Path`。`read_dataset()` 一次将三个角色的有标签数组读入内存，不访问来源 CSV，
 也不重新计算。它没有额外执行摘要或字段/形状校验；Builder 的公共摘要核验仅发生在构建时。
 当前没有 `read_battery_arrays()`，也不提供 Test 封存、严格无标签访问隔离或懒加载。
 
-`TemplateDataModule` 可还原该 Adapter 并接收其返回结构，但仍需适配字典数组的
-Dataset 工厂、明确的 batch 字段和对应训练配置；现有 synthetic 配方不能直接用于 SOH。
+`TemplateDataModule` 还原该 Adapter，注入 `SOHPairDataset` 工厂并默认组批。
+batch 含上述字段（`battery_index` 在输入存在时透传）及 split 内的 `sample_id`，后者不代表电池身份。
+配置入口为 `configs/data/soh_hust_pairs.yaml`，并设置 `transform: null`，
+避免再次归一化。
 
 ## 6. 验证与支持范围
 
@@ -205,7 +214,7 @@ Dataset 工厂、明确的 batch 字段和对应训练配置；现有 synthetic 
 - 同一 battery_id 的多条轨迹始终同组；电池数不足时不退回 pair 切分。
 - 四源 fixture 的六字段 NPZ 形状/dtype、公共描述文件及简化产物布局。
 - 公共 Builder 的单来源完整构建、TensorDataset 消费和拒绝覆盖。
-- synthetic 构建和真实 XJTU 配置组的 Hydra 组合回归。
+- 真实 XJTU 配置组的 Hydra 组合回归。
 
 可在根目录执行：
 
@@ -218,6 +227,7 @@ uv run --frozen python -m pytest \
 以上 SOH/synthetic 构建与 CLI 回归合计 28 项测试已通过，XJTU 的
 `--validate-only` 配置组合也已通过。现有真实 XJTU 产物完成了只读的摘要核验、
 Adapter 读回、按保存配置重新处理来源 CSV 的内存重现及电池/行序端点隔离核验，
-以上检查不需要重写数据版本。其他三个来源只通过小型 fixture 构建测试，
-不据此宣称完成其全量数据验证、SOH 训练或逐电池/完整生命周期评价。
+以上检查不需要重写数据版本。HUST 已有版本完成六模型的单训练/验证批次
+功能验证，未开展正式训练；MIT/TJU 仍只有小型 fixture 构建验证。
+不据此宣称四源全量数据验证或逐电池/完整生命周期评价。
 参考来源及许可证状态见 [参考索引](../../reference_code/INDEX.md)。

@@ -6,5 +6,5 @@ experiment:
   jobs:
     - name: baseline
       type: train
-      config_name: training/synthetic_mlp
+      config_name: training/soh_mlp
       overrides: []

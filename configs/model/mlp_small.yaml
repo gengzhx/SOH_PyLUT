@@ -1,8 +1,0 @@
-_target_: soh_pylut.modeling.mlp.MLPRegressor
-
-input_key: x
-output_key: y
-
-input_dim: 8
-hidden_dims: [16]
-output_dim: 1
