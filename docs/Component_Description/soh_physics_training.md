@@ -10,7 +10,7 @@ Lightning 手动优化；PINN 和 PIKAN 使用同一个 Task。
 | --- | --- |
 | `src/soh_pylut/modeling/physics.py` | 配置注入解网络和动力学网络 |
 | `src/soh_pylut/tasks/losses.py` | 输入自动微分和 pair 损失 |
-| `src/soh_pylut/tasks/physics_task.py` | 双优化器、训练日志及 scheduler 推进 |
+| `src/soh_pylut/tasks/physics_task.py` | 单/双优化器、训练日志及 scheduler 推进 |
 | `src/soh_pylut/tasks/metrics.py` | 所有基线共享的样本级回归指标 |
 | `src/soh_pylut/tasks/schedulers.py` | 基于 PyTorch 原生调度器的 warmup/cosine 组合工厂 |
 | `configs/task/soh_common.yaml` | 输出监督和 LR 调度的共享配置 |
@@ -74,6 +74,10 @@ alpha/beta 为配置参数。49 组权重搜索、参数冻结与独立训练由
 
 Task 的 `optimizer` 是 `solution`、`dynamics` 两个 `_partial_` 工厂的映射，
 分别只接收对应网络的参数；优化参数仍归 Task 配置所有。
+`dynamics: null` 时只创建解网络优化器，并将 DDMM 参数冻结；
+DDMM 前向仍参与自动微分，不能用 `no_grad` 切断到解网络的物理梯度。
+模型容器也支持 `freeze_dynamics=true`，使紧凑/LUT 资产重建时保留冻结语义。
+基础模型默认不冻结；剪枝微调接入见 [模型压缩](model_compression.md)。
 `lr_schedule` 只绑定解网络优化器。
 
 每个训练 batch：
@@ -86,13 +90,16 @@ Task 的 `optimizer` 是 `solution`、`dynamics` 两个 `_partial_` 工厂的映
 
 手动优化下，scheduler 在 `on_train_epoch_end` 显式推进一次。
 普通监督模型由 Lightning 自动推进同一个 scheduler；不在两条路径重复 step。
-checkpoint 由 Lightning 保存完整网络、两个 optimizer、scheduler 和 callback 状态，
+checkpoint 由 Lightning 保存完整网络、实际使用的一个或两个 optimizer、scheduler 和 callback 状态，
 仍使用框架的 `<run_dir>/checkpoints/*.ckpt` 恢复接口。
 
 `build_warmup_cosine_lr` 使用 PyTorch 原生 `LinearLR`、`CosineAnnealingLR` 与 `SequentialLR`
 组合实现线性 warmup 与余弦退火，预算来自配置而不是早停后的实际 epoch 数。
 optimizer 初始 `lr` 设为峰值学习率，从 `warmup_lr` 线性升至峰值后余弦衰减至 `final_lr`；
 当 `total_epochs <= warmup_epochs`（如缩减预算验证）时仅返回 `LinearLR`，避免退火区间长度非正。
+
+剪枝微调使用独立 `build_pruning_lr` 工厂，保留 R32 的 `max(epoch-1,0)` 索引，
+不把基础模型学习率简单乘常数后假定逐 epoch 轨迹相同。
 
 ## 5. 验证、测试和模型选择
 
@@ -119,6 +126,8 @@ DDMM 虽不参与推理，仍保存在物理模型 checkpoint 中。
 - 原生 warmup/cosine 全预算数值轨迹与 `SequentialLR` 状态恢复。
 - HUST fixture 的真实手动优化、两个 optimizer 的状态和完整 epoch 边界续训。
 - 物理模型在默认推理模式下完成验证、fixture 测试及 best checkpoint 重载。
+- 冻结 DDMM 的紧凑解网络单优化器训练、物理梯度及标准 epoch 边界恢复，
+  见 `test_compression.py`、`test_compression_workflow.py`。
 
 测试位于 `src/soh_pylut/tests/test_soh_physics.py` 及
 `test_soh_baseline_models.py`、`test_soh_baseline_training.py`。

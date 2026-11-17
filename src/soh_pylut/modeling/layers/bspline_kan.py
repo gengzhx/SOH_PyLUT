@@ -9,6 +9,29 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 
+def bspline_basis(value: Tensor, grid: Tensor, spline_order: int) -> Tensor:
+    """对 [N,I] 坐标和 [I,K] knots 计算 [N,I,K-order-1] 基函数。
+
+    稠密前向、紧凑边和离线采样共用同一递推，避免转换时改变边函数。
+    """
+    x = value.unsqueeze(-1)
+    grid = grid.to(value)
+    basis = ((x >= grid[:, :-1]) & (x < grid[:, 1:])).to(value.dtype)
+    for degree in range(1, spline_order + 1):
+        left = (
+            (x - grid[:, : -(degree + 1)])
+            / (grid[:, degree:-1] - grid[:, : -(degree + 1)])
+            * basis[:, :, :-1]
+        )
+        right = (
+            (grid[:, degree + 1 :] - x)
+            / (grid[:, degree + 1 :] - grid[:, 1:-degree])
+            * basis[:, :, 1:]
+        )
+        basis = torch.nan_to_num(left + right)
+    return basis.contiguous()
+
+
 class BSplineKANLayer(nn.Module):
     """按 source 求和的 KAN 层，不含 bias、网格更新或额外正则。
 
@@ -77,22 +100,7 @@ class BSplineKANLayer(nn.Module):
 
     def b_splines(self, value: Tensor) -> Tensor:
         """使用 Cox–de Boor 递推，返回 [N,I,grid_size+spline_order]。"""
-        x = value.unsqueeze(-1)
-        grid = self.grid.to(value)
-        basis = ((x >= grid[:, :-1]) & (x < grid[:, 1:])).to(value.dtype)
-        for degree in range(1, self.spline_order + 1):
-            left = (
-                (x - grid[:, : -(degree + 1)])
-                / (grid[:, degree:-1] - grid[:, : -(degree + 1)])
-                * basis[:, :, :-1]
-            )
-            right = (
-                (grid[:, degree + 1 :] - x)
-                / (grid[:, degree + 1 :] - grid[:, 1:-degree])
-                * basis[:, :, 1:]
-            )
-            basis = torch.nan_to_num(left + right)
-        return basis.contiguous()
+        return bspline_basis(value, self.grid, self.spline_order)
 
     @property
     def scaled_spline_weight(self) -> Tensor:

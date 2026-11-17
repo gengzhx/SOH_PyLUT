@@ -77,3 +77,10 @@ def read_soh_dataset(output_root: Path) -> dict[str, Any]:
         "dataset_root": root,
     }
 
+
+def read_soh_split(
+    output_root: Path, role: str, fields: tuple[str, ...] | None = None,
+) -> dict[str, np.ndarray]:
+    """读取明确的单个角色/字段，供零训练转换使用，不触及其他 split 或重做预处理。"""
+    with np.load(output_root / role / f"{role}.npz", allow_pickle=False) as archive:
+        return {key: archive[key] for key in (archive.files if fields is None else fields)}

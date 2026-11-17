@@ -57,6 +57,64 @@
 | `tasks/r32_s01.py` | `60509690bf07b951941c9635fea7e34640d6e5eede963824e4210eeffe0148dd` |
 | `experiments/r32_s01_engine.py` | `36cf79444c8ff1b47666e7ce0e2d0596fa55c4608a85bf552ef212742ae63d59` |
 
+### `external-phylut-compression` — PhyLUT-SOH R32 压缩算法
+
+- 本地路径：`reference_code/external/PhyLUT-SOH`
+- 主要能力：训练电池等权 full-phi 重要性、精确配额/嵌套/可达剪枝、活动边紧凑图、
+  冻结 DDMM 的微调、整域 Float LUT、按目标共享 scale 的 B4/B8/B16 硬前向与 STE。
+- 关键入口：`src/phylut_soh/modeling/r32_s02.py`、
+  `experiments/r32_s02_engine.py`、`lut/r32_s03.py`（后两者同在 `src/phylut_soh/`）；
+  `configs/experiment/r32_s02_structured_pruned_parents.yaml`、
+  `configs/numeric_contract/r32_bitwidth_clamp_ste.yaml`。
+- 来源：用户提供的本地 PhyLUT-SOH 项目；外部发布 URL 为 `UNKNOWN`。
+- 固定版本：`252a5751eadaf3baa0620a23d29d5417abcd57d1`，关键文件实际内容以下表 SHA-256 绑定。
+- 许可证：`UNKNOWN`；按行为独立组织实现，不引入参考包运行依赖，再分发许可仍待确认。
+- 对应阶段或用途：本项目 `compression/`、紧凑/LUT 模型、可选微调及压缩工程验证。
+- 推荐参考模块：`compression/{pruning,domains,lut_builder,quantization}.py`、
+  `modeling/{compact_pikan,lut_pikan}.py`、`tasks/{physics_task,schedulers}.py`。
+- 不适用范围：不复制参考独立 epoch 引擎、治理/历史编号、自动恢复调度、历史实验指标、
+  MCU 资源声明、测试反馈或数据划分；不把 R32 配置中的双端点域声明覆盖到实际当前端点入口。
+- 已知限制：本项目数据划分、上游选参协议不同；R32 实际 LUT 域仅追踪训练当前端点；
+  B16 float32 整数模拟存在与精确整数 oracle 差 1 码的边界情况；
+  第二道普通坐标 clamp 的精确边界梯度依赖 PyTorch 版本。上述行为均显式保留，不静默修正。
+- 检查状态：2026-11-17，Agent 已核对关键文件与只读数值对照：
+  同一测试权重、覆盖 61 块电池的 488 个 pair 上排名/五档 mask 一致；
+  M25/M100、R2/R16/R128、Float/B4/B8/B16 的域、表、scale、codes、
+  所测预测与输入梯度一致。自动测试不依赖该参考目录。许可与再分发授权仍为 `PENDING`。
+
+关键源码摘要（路径相对于 `src/phylut_soh/`）：
+
+| 路径 | SHA-256 |
+| --- | --- |
+| `modeling/r32_s02.py` | `d571e66b37fffcc9f31e392dd513333cc8df29efda1be1ceb3b4890a14a2c671` |
+| `experiments/r32_s02_engine.py` | `77d87f77f7530381851c3f94b5535d3570d6e9beb6ba15a212f649ed09ca157a` |
+| `lut/r32_s03.py` | `48f9f036c99a4428654f3b5309795d1bafc93cf6e7ed1dc0aec8809a706fbb97` |
+
+### `external-lut-kan-primitives` — LUT-KAN 小函数组织参考
+
+- 本地路径：`reference_code/external/PhyLUT-SOH/reference_code/external/lut-kan`
+- 主要能力：边函数适配、采样网格、离线表项量化、寻址/插值/反量化的独立小函数组织。
+- 关键入口：`src/quant/lut_builder.py`、`src/kernels/lut_math.py`、
+  `src/kernels/lut_backend_reference.py`、`src/models/kan_wrapper.py`。
+- 来源：<https://github.com/KuznetsovKarazin/lut-kan>
+- 固定版本：`UNKNOWN`（本地副本无独立 Git 元数据）；采用的关键参考内容以下列 SHA-256 绑定。
+- 许可证：`MIT`，已定位本地 `LICENSE`；不整体引入或复制其适配器/后端。
+- 对应阶段或用途：本项目压缩原语的职责拆分，不作为 R32 数学或运行时行为的权威。
+- 推荐参考模块：`compression/lut_builder.py`、
+  `compression/quantization.py`、`modeling/layers/{lut,quantization}.py`。
+- 不适用范围：不采用其分段表、逐边逐段量化、取偶舍入、uint8 默认值、稠密布局、
+  单共享 knots 限制、忽略加载异常的兼容代码、训练脚本或部署性能结论。
+- 已知限制：通用构建器的半开采样间距 `/L` 与推理的 `u*(L-1)` 坐标约定不一致，
+  不作为本项目采样实现；源码和脚本中未发现完整的重要性/剪枝选择/紧凑图算法。
+- 检查状态：2026-11-17，Agent 已只读检查算法、MIT 许可证和相关测试；
+  核心原语采用 R32 语义独立实现，无该包运行依赖，外部版本身份仍为 `UNKNOWN`。
+
+| 路径 | SHA-256 |
+| --- | --- |
+| `src/quant/lut_builder.py` | `401ff82b14e06e27324cdc3badf0a4bf0b9bd260848d7ca4e814e9acabe6bec7` |
+| `src/kernels/lut_math.py` | `dbd98ff9265014def17fa367b7c5a5c2f8b1756a8c91fdb4bf1206681aec1503` |
+| `src/kernels/lut_backend_reference.py` | `85996638ebe91e3d9e04533a4e90accbfe1049caccb2bf9059a5fd0cfcc1e670` |
+
 ## 条目模板
 
 下列字段全部必填；信息尚未确认时必须明确填写 `UNKNOWN` 或 `PENDING`，不得留空。

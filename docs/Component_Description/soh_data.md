@@ -195,7 +195,12 @@ dataset = TensorDataset(
 读取结果的键为 `split`、`statistics`、`manifest` 和 `dataset_root`，最后一项是
 `Path`。`read_dataset()` 一次将三个角色的有标签数组读入内存，不访问来源 CSV，
 也不重新计算。它没有额外执行摘要或字段/形状校验；Builder 的公共摘要核验仅发生在构建时。
-当前没有 `read_battery_arrays()`，也不提供 Test 封存、严格无标签访问隔离或懒加载。
+当前没有 `read_battery_arrays()`，也不提供全局 Test 封存、严格无标签访问隔离或懒加载 Dataset。
+
+零训练压缩另使用 `data_build.storage.read_soh_split(root, role, fields=None)`，
+只打开明确的一个 NPZ 并物化选定字段，不读取其他角色，不重新处理或改变数据格式。
+例如重要性只读取训练的 x1/x2/battery_index，冻结评价时才读取指定角色的 x1/y1。
+这不改变默认 Adapter/DataModule 一次加载三角色的行为。
 
 `TemplateDataModule` 还原该 Adapter，注入 `SOHPairDataset` 工厂并默认组批。
 batch 含上述字段（`battery_index` 在输入存在时透传）及 split 内的 `sample_id`，后者不代表电池身份。

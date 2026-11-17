@@ -13,6 +13,8 @@
 SOH Dataset、六模型、物理 Task、正式配方和最佳 checkpoint 综合评价已实现。
 HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损失权重搜索、独立 seed 训练和
 冻结后的逐电池拐点评价；完整正式训练矩阵与性能结论仍需实际计算确认。
+R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、压缩资产和
+冻结评价已实现，并完成数值对照及 CPU/单 GPU 工程验证；正式压缩矩阵与恢复结论仍待评价。
 本文其余 SOH 目标架构尚未整体实现，
 未明确列为当前实现的目录、模块和导出格式仍为规划，不代表验证已经通过。
 按实际开发需要逐步创建文件，不预先填充空目录、空组件或占位文档。
@@ -21,8 +23,8 @@ HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损�
 | --- | --- | --- |
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
 | 数据构建 | 四源适配器、XJTU/HUST 配置组；四源 fixture 通过，真实 XJTU 读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
-| 训练数据与模型 | SOH pair Dataset、六模型、监督/物理训练、正式配方与 CPU 缩减验证 | 执行完整正式矩阵并独立判断效果；压缩表示仍待实现 |
-| 阶段处理 | 已有 `workflows/baseline/{run,report,summarize}.py`，搜索/独立训练/冻结评价复用公共 runner | 后续压缩等阶段按需增加入口 |
+| 训练数据与模型 | SOH pair、六模型、物理训练及活动边紧凑/Float/量化 LUT 表示 | 执行正式矩阵，独立判断收敛、恢复与压缩效果 |
+| 阶段处理 | 已有 baseline workflow 与 `workflows/compression/run.py`；基础训练和剪枝微调复用 run_train | 后校准等阶段按需增加入口 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
 实现存在不等于所有配置组合均已通过验证，框架支持范围以
@@ -44,6 +46,8 @@ HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损�
 
 行为复现以本地 PhyLUT-SOH 参考项目的 R32 路线实现为依据，
 但项目文件结构按稳定职责、算法和实验目的命名，不携带路线或历史产物编号。
+压缩采样布局、参数、B4/B8/B16、舍入、域来源和推理图均对齐 R32 实际执行；
+`lut-kan` 只参考边提取、采样、量化、插值小函数的组织，不采用其分段量化语义。
 参考实现的版本、许可、实际采用内容和本地差异应在采用时登记，导航约定见
 [reference_code/INDEX.md](reference_code/INDEX.md)。参考项目不是运行依赖，其历史结果不能代替本项目验证。
 数据清洗与转换以其内嵌 PIKAN 的 dataloader 为基础，但 3σ 不判定循环坐标，
@@ -103,7 +107,12 @@ HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损�
 搜索清单由 `configs/experiment/soh_loss_search.yaml` 显式声明两个 HPO job，
 workflow 在搜索结束后传递最优系数并展开最终 seed 训练，不修改公共 runner，
 再通过 `workflows/baseline/report.py` 编排 `evaluation/trajectory.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
-压缩、后校准、论文归档及模型资产导出仍为目标设计。SOH 六模型的激活、初始化、损失和
+压缩已通过 `workflows/compression/run.py → compression/modeling/evaluation` 接入，
+零训练转换按明确 split 读取输入；可选微调仍调用 run_train，全部资产冻结后才评价。
+研究 bundle 保存完整 DDMM 和自包含的模型配置/权重，量化表使用真实整数编码落盘；
+当前自动保存至 runs，不自动导出 record。LUT 后校准、论文归档及统一 record 资产索引仍为目标。
+具体协议、B16 数值边界、PyTorch 边界梯度和支持范围见
+[模型压缩](docs/Component_Description/model_compression.md)。SOH 六模型的激活、初始化、损失和
 优化语义已独立对齐，组件及验证边界见 [SOH 六模型](docs/Component_Description/soh_models.md)。
 
 ## 4. 项目根目录
@@ -165,9 +174,10 @@ src/soh_pylut/
 │   └── views.py                    # 规划：标签预算、无标签和少电池视图
 ├── modeling/
 │   ├── adapters.py                 # 已实现：张量网络到字典 I/O 的轻量适配
-│   ├── loading.py                  # 上游权重初始化，按需实现
+│   ├── loading.py                  # 已实现：显式完整权重初始化，不恢复 optimizer
 │   ├── layers/
 │   │   ├── bspline_kan.py
+│   │   ├── active_edges.py         # 已实现：紧凑 KAN/LUT 共用图及目标分段归约
 │   │   ├── lut.py                  # 查表、插值和边界处理
 │   │   └── quantization.py         # 硬量化与 STE 基础算子
 │   ├── mlp.py
@@ -195,6 +205,7 @@ src/soh_pylut/
 │   ├── evaluator.py                # 已实现：Task/checkpoint 评价、双端点轨迹收集
 │   ├── trajectory.py               # 已实现：逐电池指标汇总与跨 seed 通用统计
 │   ├── knee.py                     # 已接入：连续铰链拟合的百分比拐点误差
+│   ├── compression.py              # 已实现：压缩表示指标、clamp 与整数 oracle 诊断
 │   ├── regression.py
 │   ├── dynamics.py
 │   ├── statistics.py
@@ -245,10 +256,7 @@ workflows/
 │   ├── run.py                      # 已实现：搜索、独立 seed 训练、冻结与统一评价
 │   └── summarize.py
 ├── compression/
-│   ├── prune.py
-│   ├── finetune.py
-│   ├── build_lut.py
-│   └── quantize.py
+│   └── run.py                      # 已实现：剪枝/可选微调/LUT/量化/冻结评价
 ├── postcalibration/
 │   ├── prepare_views.py            # 固定标签预算和电池子集
 │   └── run.py
@@ -298,7 +306,7 @@ workflows/
 | `task/` | 已有 SOH common/regression/physics 配置；后校准策略仍为目标 |
 | `training/` | 已有六个 `soh_<model>.yaml`，继承正式 SOH 基础配方；微调与后校准配方仍为目标 |
 | `hpo/` | 已有 PINN/PIKAN 的 49 组损失权重网格，按验证 MSE 选参 |
-| `compression/` | `structured_pruning.yaml`、`float_lut.yaml`、`quantized_lut.yaml` 等阶段转换方案 |
+| `compression/` | 已有 `soh_pikan.yaml` 独立阶段入口；声明源、M/R/B、域留白、资源、可选微调与评价角色 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
 | `experiment/` | `soh_baseline.yaml` 声明六模型清单及 workflow 参数，`soh_loss_search.yaml` 显式声明两个 HPO job；完整流程由 `workflows/baseline/run.py` 消费 |
 | `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |

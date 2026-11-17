@@ -1,0 +1,21 @@
+# @package _global_
+defaults:
+  - soh_pikan
+  - _self_
+
+# model 由 compression workflow 显式替换为已初始化的紧凑资产，不能从稠密随机模型微调。
+model: ???
+run:
+  experiment: soh_pruned_pikan
+task:
+  optimizer:
+    solution:
+      lr: 0.001
+    dynamics: null
+  alpha: 0.001
+  beta: 1.0
+  lr_schedule:
+    scheduler:
+      _target_: soh_pylut.tasks.schedulers.build_pruning_lr
+      warmup_lr: 0.0002
+      final_lr: 0.00002

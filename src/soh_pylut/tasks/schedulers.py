@@ -1,10 +1,13 @@
-"""使用 PyTorch 原生调度器组合线性 warmup 与余弦退火。"""
+"""基础训练 warmup/cosine 与参考剪枝微调的逐 epoch 学习率。"""
+
+import math
 
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import (
     CosineAnnealingLR,
     LinearLR,
     LRScheduler,
+    LambdaLR,
     SequentialLR,
 )
 
@@ -44,3 +47,31 @@ def build_warmup_cosine_lr(
         schedulers=[warmup_scheduler, cosine_scheduler],
         milestones=[warmup],
     )
+
+
+def build_pruning_lr(
+    optimizer: Optimizer, total_epochs: int, warmup_epochs: int = 30,
+    warmup_lr: float = 0.0002, final_lr: float = 0.00002,
+) -> LRScheduler:
+    """对齐 R32 微调的 epoch-1 索引：前两轮使用 warmup 起点。
+
+    optimizer 的 lr 是峰值；与基础训练的原生 LinearLR 配方分开，避免改变基线。
+    """
+    peak = optimizer.param_groups[0]["lr"]
+    warmup = min(warmup_epochs, total_epochs)
+
+    def factor(epoch: int) -> float:
+        index = max(epoch - 1, 0)
+        if warmup == 1:
+            return warmup_lr / peak
+        if index < warmup:
+            return (warmup_lr + (peak - warmup_lr) * index / (warmup - 1)) / peak
+        decay = total_epochs - warmup
+        if decay <= 0:
+            return 1.0
+        return (
+            final_lr + 0.5 * (peak - final_lr)
+            * (1 + math.cos(math.pi * (index - warmup) / decay))
+        ) / peak
+
+    return LambdaLR(optimizer, factor)
