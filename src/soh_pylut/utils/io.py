@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+import csv
 from datetime import datetime, timezone
 import os
 import hashlib
@@ -108,6 +110,27 @@ def write_lines(path: str | Path, lines: list[str]) -> Path:
     with target.open("w", encoding="utf-8") as handle:
         handle.write("\n".join(lines))
         handle.write("\n")
+    return target
+
+
+def write_csv(
+    path: str | Path,
+    rows: Sequence[Mapping[str, Any]],
+    columns: Sequence[str] | None = None,
+) -> Path:
+    """将行映射序列写入 CSV 文件，并在此之前创建父目录。"""
+    if columns is None:
+        if not rows:
+            raise ValueError("columns must be provided when rows is empty")
+        fieldnames = list(rows[0])
+    else:
+        fieldnames = list(columns)
+    target = Path(path)
+    ensure_dir(target.parent)
+    with target.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
     return target
 
 def file_hashe(path: str | Path) -> str:

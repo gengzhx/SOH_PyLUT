@@ -109,9 +109,9 @@ SOH、MAE、RMSE 和 MAPE 都保持比例单位；MAPE 为 `0.01` 时表示 `1%`
 `train_result.yaml` 的 fit 指标仍遵循框架语义，是 fit 结束快照，
 不能用于推断最佳 epoch 的其他指标。
 
-`evaluate_checkpoint(cfg, checkpoint, stage="val", full_split=False, context=...)`
+`soh_pylut.evaluation.evaluator.evaluate_checkpoint(cfg, checkpoint, stage="val", full_split=False, context=...)`
 接收原训练的已解析配置，在仓库 `runs/` 范围内读取 checkpoint，
-仅恢复 Task/model 状态，再通过相同 Task 的 validate/test 路径重算指标。
+仅恢复 Task/model 状态，再通过 `evaluate_task` 沿用相同 Task 的 validate/test 路径重算指标。
 它不恢复优化器、不训练、不写 checkpoint、不自动选择候选。
 单次 CLI 训练的调用方需自行保留原配置；实验 job 已自动保存 `config.yaml`。
 

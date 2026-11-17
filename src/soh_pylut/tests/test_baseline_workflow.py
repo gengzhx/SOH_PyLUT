@@ -18,19 +18,24 @@ import yaml
 
 from soh_pylut.data_build.builder import build_dataset_version
 from soh_pylut.data_build.schema import FEATURE_COLUMNS
-from soh_pylut.evaluation.baselines import SOHTrajectoryCollector
-from soh_pylut.evaluation.comparison import aggregate_baseline_runs, export_baseline_comparison
+from soh_pylut.evaluation.evaluator import SOHTrajectoryCollector
 from soh_pylut.evaluation.knee import compute_battery_knee_error_percent, detect_knee
+from soh_pylut.evaluation.trajectory import aggregate_seed_metrics, summarize_trajectories_by_battery
 from soh_pylut.hpo.search_space import suggest_parameters
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
-from soh_pylut.utils.io import read_yaml
+from soh_pylut.utils.io import read_yaml, write_csv
 
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("baseline_workflow", ROOT / "workflows/baseline/run.py")
 WORKFLOW = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WORKFLOW)
+REPORT_SPEC = importlib.util.spec_from_file_location("baseline_report", ROOT / "workflows/baseline/report.py")
+REPORT = importlib.util.module_from_spec(REPORT_SPEC)
+REPORT_SPEC.loader.exec_module(REPORT)
+aggregate_baseline_runs = REPORT.aggregate_baseline_runs
+export_baseline_comparison = REPORT.export_baseline_comparison
 
 
 def test_search_jobs_are_declared_as_public_experiment_jobs():
@@ -355,3 +360,32 @@ def test_resume_skips_completed_stages_and_jobs(baseline_workflow_run, monkeypat
     resumed = WORKFLOW.run_baseline(cfg, context=repository, resume_dir=output_dir)
     assert resumed["status"] == "success"
     assert executed_jobs == [final_state["jobs"][-1]["name"]]
+
+
+def test_write_csv_and_generic_trajectory_primitives(tmp_path):
+    csv_path = write_csv(tmp_path / "nested" / "empty.csv", [], columns=("a", "b"))
+    assert csv_path.read_text(encoding="utf-8").strip() == "a,b"
+    with pytest.raises(ValueError):
+        write_csv(tmp_path / "fail.csv", [])
+
+    trajectories = {
+        "battery_index": np.array([0, 0, 0, 1, 1, 1]),
+        "cycle_index": np.array([0.0, 1.0, 2.0, 0.0, 1.0, 2.0]),
+        "y_true": np.array([1.0, 0.9, 0.8, 1.0, 0.95, 0.9]),
+        "y_pred": np.array([1.0, 0.9, 0.7, 1.0, 0.95, 0.9]),
+        "in_regression": np.array([True, True, False, True, True, False]),
+    }
+    batteries = summarize_trajectories_by_battery(trajectories)
+    assert len(batteries) == 2
+    assert batteries[0]["count"] == 2.0
+    assert batteries[0]["trajectory_count"] == 3
+    assert batteries[0]["mae"] == pytest.approx(0.0)
+
+    aggregated = aggregate_seed_metrics([
+        {"model": "m1", "seed": 0, "mae": 0.1, "mape": 0.1, "mse": 0.01, "rmse": 0.1, "knee_error_percent": 2.0},
+        {"model": "m1", "seed": 1, "mae": 0.3, "mape": 0.3, "mse": 0.09, "rmse": 0.3, "knee_error_percent": None},
+    ])
+    assert len(aggregated) == 1
+    assert aggregated[0]["rmse_mean"] == pytest.approx(0.2)
+    assert aggregated[0]["knee_error_percent_n_seeds"] == 1
+    assert "claim" not in aggregated[0]

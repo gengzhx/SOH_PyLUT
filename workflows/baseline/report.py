@@ -1,4 +1,4 @@
-"""冻结基线模型的逐电池评价、跨 seed 统计与显式数据导出。"""
+"""Baseline 冻结模型的逐电池评价、跨 seed 对比与论文表格导出。"""
 
 from collections.abc import Mapping, Sequence
 import csv
@@ -6,45 +6,21 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-import torch
 from tqdm.auto import tqdm
 
-from soh_pylut.evaluation.baselines import evaluate_checkpoint
-from soh_pylut.evaluation.knee import compute_battery_knee_error_percent
+from soh_pylut.evaluation.evaluator import evaluate_checkpoint
+from soh_pylut.evaluation.trajectory import (
+    REGRESSION_METRICS,
+    aggregate_seed_metrics,
+    summarize_trajectories_by_battery,
+)
 from soh_pylut.runtime.context import RepositoryContext
-from soh_pylut.tasks.metrics import SOHRegressionMetric
-from soh_pylut.utils.io import read_yaml, write_yaml
-
-
-REGRESSION_METRICS = ("mae", "mape", "mse", "rmse", "count")
-
-
-def _regression_metrics(target: np.ndarray, prediction: np.ndarray) -> dict[str, float]:
-    values = {}
-    for name in REGRESSION_METRICS:
-        metric = SOHRegressionMetric(name)
-        metric.update(torch.from_numpy(prediction), torch.from_numpy(target))
-        values[name] = float(metric.compute())
-    return values
+from soh_pylut.utils.io import read_yaml, write_csv, write_yaml
 
 
 def aggregate_baseline_runs(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """按模型汇总独立训练 seed；不把电池、搜索 trial 或重试当成 seed。"""
-    models = []
-    for model in dict.fromkeys(row["model"] for row in rows):
-        members = [row for row in rows if row["model"] == model]
-        summary = {
-            "model": model,
-            "seeds": [row["seed"] for row in members],
-            "n_seeds": len(members),
-        }
-        for name in (*REGRESSION_METRICS[:-1], "knee_error_percent"):
-            values = [row[name] for row in members if row[name] is not None]
-            summary[f"{name}_mean"] = float(np.mean(values)) if values else None
-            summary[f"{name}_std"] = float(np.std(values, ddof=1)) if len(values) > 1 else None
-            summary[f"{name}_n_seeds"] = len(values)
-        models.append(summary)
-
+    """按模型汇总独立训练 seed，并生成 baseline 对比胜出结论。"""
+    models = aggregate_seed_metrics(rows)
     winners = {}
     for metric in ("rmse", "knee_error_percent"):
         # 有 seed 无可评价拐点时不通过缩小 seed 集合生成排名。
@@ -71,13 +47,6 @@ def aggregate_baseline_runs(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]
             ),
         },
     }
-
-
-def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]], columns=None) -> None:
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=columns or list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
 
 
 def export_baseline_comparison(
@@ -108,24 +77,10 @@ def export_baseline_comparison(
         )
         identity = {"model": candidate["model"], "seed": candidate["seed"], "stage": stage}
         trajectories = evaluation["trajectories"]
-        current_batteries = []
-        for battery in np.unique(trajectories["battery_index"]):
-            mask = trajectories["battery_index"] == battery
-            regression_mask = mask & trajectories["in_regression"]
-            row = {
-                **identity, "battery_index": int(battery),
-                **_regression_metrics(
-                    trajectories["y_true"][regression_mask],
-                    trajectories["y_pred"][regression_mask],
-                ),
-                "trajectory_count": int(mask.sum()),
-                **compute_battery_knee_error_percent(
-                    trajectories["cycle_index"][mask],
-                    trajectories["y_true"][mask],
-                    trajectories["y_pred"][mask],
-                ),
-            }
-            current_batteries.append(row)
+        current_batteries = [
+            {**identity, **row}
+            for row in summarize_trajectories_by_battery(trajectories)
+        ]
         battery_rows.extend(current_batteries)
         knee_values = [
             row["knee_error_percent"] for row in current_batteries
@@ -152,10 +107,10 @@ def export_baseline_comparison(
             "predictions": str(prediction_path),
         })
         # 每完成一个模型就保留结果，后续异常不把未完成评价伪装成成功。
-        _write_csv(output_dir / "runs.csv", run_rows)
-        _write_csv(output_dir / "per_battery_metrics.csv", battery_rows)
+        write_csv(output_dir / "runs.csv", run_rows)
+        write_csv(output_dir / "per_battery_metrics.csv", battery_rows)
     aggregation = aggregate_baseline_runs(run_rows)
-    _write_csv(output_dir / "summary.csv", aggregation["models"])
+    write_csv(output_dir / "summary.csv", aggregation["models"])
     summary = {
         "schema_version": "baseline-comparison-v1",
         "stage": stage,

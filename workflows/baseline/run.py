@@ -5,13 +5,17 @@ from copy import deepcopy
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+import sys
 from typing import Any
 from uuid import uuid4
 
 from tqdm.auto import tqdm
 import yaml
 
-from soh_pylut.evaluation.comparison import export_baseline_comparison
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from report import export_baseline_comparison
 from soh_pylut.runners.experiment import run_experiment
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root

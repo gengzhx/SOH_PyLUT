@@ -1,15 +1,54 @@
 """从 dlrun 保存的实验结果重算 best checkpoint 的综合指标。"""
 
 import argparse
-import csv
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 from uuid import uuid4
 
-from soh_pylut.evaluation.baselines import summarize_baselines
-from soh_pylut.runtime.context import require_repository_root
+from soh_pylut.evaluation.evaluator import evaluate_checkpoint
+from soh_pylut.evaluation.trajectory import REGRESSION_METRICS
+from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
-from soh_pylut.utils.io import read_yaml, write_yaml
+from soh_pylut.utils.io import read_yaml, write_csv, write_yaml
+
+
+def summarize_baselines(
+    experiment: Mapping[str, Any],
+    *,
+    stage: Literal["val", "test"] = "val",
+    full_split: bool = False,
+    context: RepositoryContext | None = None,
+) -> list[dict[str, Any]]:
+    """汇总 train-only 基线实验；失败/未执行项保留状态，不填零分。
+
+    成功项从 job 保存的训练配置重建并评价 best checkpoint。
+    不根据评价结果筛选模型，也不把不同 job 当作独立 seed 做统计推断。
+    """
+    repository = context if context is not None else require_repository_root()
+    rows = []
+    for job in experiment["jobs"]:
+        row = {
+            "name": job["name"], "status": job["status"], "stage": stage,
+            "config_path": job["config_path"], "error": job.get("error"),
+        }
+        if job["status"] == "success":
+            cfg = read_yaml(repository.root / job["config_path"])
+            evaluation = evaluate_checkpoint(
+                cfg, job["result"]["best_checkpoint"], stage=stage,
+                full_split=full_split, context=repository,
+            )
+            row.update(
+                seed=cfg["run"]["seed"],
+                **{key: value for key, value in evaluation.items() if key != "metrics"},
+            )
+            row.update({
+                name: evaluation["metrics"][f"{stage}/y/{name}"]
+                for name in REGRESSION_METRICS
+            })
+        rows.append(row)
+    return rows
 
 
 def main() -> None:
@@ -42,10 +81,7 @@ def main() -> None:
         "name", "status", "stage", "seed", "mae", "mape", "mse", "rmse", "count",
         "batch_limit", "checkpoint", "dataset_root", "config_path", "error",
     )
-    with (output / "summary.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=columns)
-        writer.writeheader()
-        writer.writerows(rows)
+    write_csv(output / "summary.csv", rows, columns=columns)
     print(output)
 
 

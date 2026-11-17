@@ -3,6 +3,7 @@
 from copy import deepcopy
 import csv
 import hashlib
+import importlib.util
 import math
 from pathlib import Path
 import runpy
@@ -17,7 +18,7 @@ import torch
 from soh_pylut.data_build.adapters.soh import SOHAdapter
 from soh_pylut.data_build.builder import build_dataset_version
 from soh_pylut.data_build.schema import FEATURE_COLUMNS
-from soh_pylut.evaluation.baselines import evaluate_checkpoint, summarize_baselines
+from soh_pylut.evaluation.evaluator import evaluate_checkpoint
 from soh_pylut.runners.components import build_model
 from soh_pylut.runners.experiment import run_experiment
 from soh_pylut.runners.train import run_train
@@ -27,6 +28,12 @@ from soh_pylut.utils.io import read_yaml
 
 
 ROOT = Path(__file__).resolve().parents[3]
+SUMMARIZE_SPEC = importlib.util.spec_from_file_location(
+    "baseline_summarize", ROOT / "workflows/baseline/summarize.py",
+)
+SUMMARIZE_MOD = importlib.util.module_from_spec(SUMMARIZE_SPEC)
+SUMMARIZE_SPEC.loader.exec_module(SUMMARIZE_MOD)
+summarize_baselines = SUMMARIZE_MOD.summarize_baselines
 MODELS = ("mlp", "cnn", "kan", "transformer", "pinn", "pikan")
 
 

@@ -1,4 +1,4 @@
-"""通过原 Task 重算最佳模型指标，不使用 fit 结束时的指标代替。"""
+"""模型与 checkpoint 的无状态评价原语及双端点轨迹收集器。"""
 
 from collections.abc import Mapping
 from copy import deepcopy
@@ -16,7 +16,6 @@ from soh_pylut.runtime.context import (
     RepositoryContext, RunContext, require_repository_root,
 )
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
-from soh_pylut.utils.io import read_yaml
 
 
 class SOHTrajectoryCollector(Callback):
@@ -71,6 +70,41 @@ class SOHTrajectoryCollector(Callback):
         return {key: values[order[keep]] for key, values in arrays.items()}
 
 
+def evaluate_task(
+    task,
+    datamodule,
+    *,
+    trainer_cfg: Mapping[str, Any],
+    runtime_cfg: Mapping[str, Any],
+    run: RunContext,
+    stage: Literal["val", "test"] = "val",
+    full_split: bool = False,
+    collect_trajectories: bool = False,
+) -> dict[str, Any]:
+    """在已构造的 Task 与 DataModule 上执行 val/test 评价，不训练也不写 checkpoint。"""
+    resolved_trainer = deepcopy(dict(trainer_cfg))
+    if full_split:
+        resolved_trainer[f"limit_{stage}_batches"] = 1.0
+    resolved_trainer["enable_checkpointing"] = False
+    collector = SOHTrajectoryCollector() if collect_trajectories else None
+    bundle = build_trainer(
+        resolved_trainer, runtime_cfg=dict(runtime_cfg), callbacks_cfg={}, run=run,
+        callbacks=() if collector is None else (collector,),
+    )
+    handler = {"val": bundle.trainer.validate, "test": bundle.trainer.test}[stage]
+    results = handler(task, datamodule=datamodule, verbose=False)
+    require_not_interrupted(bundle.trainer)
+    result: dict[str, Any] = {
+        "stage": stage,
+        "dataset_root": str(datamodule.dataset_root),
+        "batch_limit": resolved_trainer.get(f"limit_{stage}_batches", 1.0),
+        "metrics": snapshot_metrics(results[0]),
+    }
+    if collector is not None:
+        result["trajectories"] = collector.trajectories()
+    return result
+
+
 def evaluate_checkpoint(
     cfg: Mapping[str, Any],
     checkpoint: str | Path,
@@ -101,66 +135,14 @@ def evaluate_checkpoint(
     # 评价只恢复模型/Task 状态，不恢复训练回调、优化器或训练循环。
     state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     task.load_state_dict(state["state_dict"])
-    trainer_cfg = deepcopy(cfg["trainer"])
-    if full_split:
-        trainer_cfg[f"limit_{stage}_batches"] = 1.0
-    trainer_cfg["enable_checkpointing"] = False
-    collector = SOHTrajectoryCollector() if collect_trajectories else None
-    bundle = build_trainer(
-        trainer_cfg, runtime_cfg=cfg["runtime"], callbacks_cfg={}, run=run,
-        callbacks=() if collector is None else (collector,),
+    result = evaluate_task(
+        task,
+        datamodule,
+        trainer_cfg=cfg["trainer"],
+        runtime_cfg=cfg["runtime"],
+        run=run,
+        stage=stage,
+        full_split=full_split,
+        collect_trajectories=collect_trajectories,
     )
-    handler = {"val": bundle.trainer.validate, "test": bundle.trainer.test}[stage]
-    results = handler(
-        task, datamodule=datamodule, verbose=False,
-    )
-    require_not_interrupted(bundle.trainer)
-    result = {
-        "checkpoint": str(checkpoint_path),
-        "stage": stage,
-        "dataset_root": str(datamodule.dataset_root),
-        "batch_limit": trainer_cfg.get(f"limit_{stage}_batches", 1.0),
-        "metrics": snapshot_metrics(results[0]),
-    }
-    if collector is not None:
-        result["trajectories"] = collector.trajectories()
-    return result
-
-
-def summarize_baselines(
-    experiment: Mapping[str, Any],
-    *,
-    stage: Literal["val", "test"] = "val",
-    full_split: bool = False,
-    context: RepositoryContext | None = None,
-) -> list[dict[str, Any]]:
-    """汇总 train-only 基线实验；失败/未执行项保留状态，不填零分。
-
-    成功项从 job 保存的训练配置重建并评价 best checkpoint。
-    不根据评价结果筛选模型，也不把不同 job 当作独立 seed 做统计推断。
-    """
-    repository = context if context is not None else require_repository_root()
-    rows = []
-    for job in experiment["jobs"]:
-        row = {
-            "name": job["name"], "status": job["status"], "stage": stage,
-            "config_path": job["config_path"], "error": job.get("error"),
-        }
-        if job["status"] == "success":
-            cfg = read_yaml(repository.root / job["config_path"])
-            evaluation = evaluate_checkpoint(
-                cfg, job["result"]["best_checkpoint"], stage=stage,
-                full_split=full_split, context=repository,
-            )
-            row.update(
-                seed=cfg["run"]["seed"],
-                **{key: value for key, value in evaluation.items() if key != "metrics"},
-            )
-            row.update(
-                {
-                    name: evaluation["metrics"][f"{stage}/y/{name}"]
-                    for name in ("mae", "mape", "mse", "rmse", "count")
-                }
-            )
-        rows.append(row)
-    return rows
+    return {"checkpoint": str(checkpoint_path), **result}
