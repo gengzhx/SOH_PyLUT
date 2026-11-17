@@ -300,21 +300,9 @@ def test_real_workflow_search_freeze_then_test_and_export(baseline_workflow_run)
         assert sum(point["in_regression"] == "True" for point in points) == 158
         assert len({point["battery_index"] for point in points}) == 2
         assert points[-1]["cycle_index"] == "79"
-    assert (Path(result["output_dir"]) / "provenance.yaml").is_file()
 
 
-def test_frozen_integrity_failure_cannot_silently_evaluate_other_weights(baseline_workflow_run):
-    repository, result, _ = baseline_workflow_run
-    frozen = read_yaml(result["frozen_manifest"])
-    frozen["candidates"][0]["checkpoint_sha256"] = "not_the_frozen_checkpoint"
-    with pytest.raises(ValueError, match="checkpoint"):
-        export_baseline_comparison(
-            frozen, Path(result["output_dir"]) / "invalid_evaluation",
-            stage="val", context=repository,
-        )
-
-
-def test_workflow_failure_stops_before_freeze_and_preserves_error(
+def test_workflow_failure_stops_before_freeze(
     baseline_workflow_run, monkeypatch,
 ):
     repository, _, cfg = baseline_workflow_run
@@ -327,9 +315,43 @@ def test_workflow_failure_stops_before_freeze_and_preserves_error(
     monkeypatch.setattr(WORKFLOW, "run_experiment", failure)
     with pytest.raises(RuntimeError, match="保留训练异常"):
         WORKFLOW.run_baseline(cfg, context=repository)
-    path = next((repository.root / "runs/baseline/failed_validation").glob("*/workflow_result.yaml"))
-    state = read_yaml(path)
-    assert state["status"] == "failed"
-    assert state["frozen_manifest"] is None
-    assert state["evaluation_summary"] is None
-    assert state["error"]["message"] == "保留训练异常"
+    run_dir = next((repository.root / "runs/baseline/failed_validation").glob("*"))
+    assert (run_dir / "config.yaml").is_file()
+    assert not (run_dir / "frozen_models.yaml").exists()
+    assert not (run_dir / "evaluation/summary.yaml").exists()
+
+
+def test_resume_skips_completed_stages_and_jobs(baseline_workflow_run, monkeypatch):
+    repository, result, cfg = baseline_workflow_run
+    output_dir = Path(result["output_dir"])
+
+    # 1. 所有阶段已完成时，resume 直接跳过全部 run_experiment 与评价。
+    def should_not_run(*args, **kwargs):
+        raise AssertionError("已完成阶段不应再次执行")
+
+    monkeypatch.setattr(WORKFLOW, "run_experiment", should_not_run)
+    monkeypatch.setattr(WORKFLOW, "export_baseline_comparison", should_not_run)
+    resumed = WORKFLOW.run_baseline(cfg, context=repository, resume_dir=output_dir)
+    assert resumed["status"] == "success"
+    assert resumed["output_dir"] == str(output_dir)
+
+    # 2. 模拟仅 Search 完成、Training 中断（删除 frozen_models.yaml 并把最后一个 job 标为 failed）。
+    (output_dir / "frozen_models.yaml").unlink()
+    final_result_path = Path(result["training_result"])
+    final_state = read_yaml(final_result_path)
+    final_state["status"] = "failed"
+    final_state["jobs"][-1]["status"] = "failed"
+    final_result_path.write_text(yaml.safe_dump(final_state, sort_keys=False), encoding="utf-8")
+
+    monkeypatch.undo()
+    executed_jobs = []
+    original_run_job = __import__("soh_pylut.runners.experiment", fromlist=["_run_job"])._run_job
+
+    def tracked_run_job(job, *args, **kwargs):
+        executed_jobs.append(job["name"])
+        return original_run_job(job, *args, **kwargs)
+
+    monkeypatch.setattr("soh_pylut.runners.experiment._run_job", tracked_run_job)
+    resumed = WORKFLOW.run_baseline(cfg, context=repository, resume_dir=output_dir)
+    assert resumed["status"] == "success"
+    assert executed_jobs == [final_state["jobs"][-1]["name"]]

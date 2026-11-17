@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,7 @@ from soh_pylut.runtime.context import (
 )
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
-from soh_pylut.utils.io import now_iso, write_yaml
+from soh_pylut.utils.io import now_iso, read_yaml, write_yaml
 
 
 def _save_progress(state: ExperimentResult) -> ExperimentResult:
@@ -177,14 +178,21 @@ def _finish_with_error(
 def run_experiment(
     cfg: dict[str, Any],
     context: RepositoryContext | None = None,
+    *,
+    resume_dir: Path | None = None,
+    on_job_update: Callable[[ExperimentJobResult], None] | None = None,
 ) -> ExperimentResult:
-    """按顺序执行实验任务，并返回可序列化的实验结果。
+    """按顺序执行实验任务，支持固定目录断点续跑与进度回调。
 
     Args:
         cfg:
             已组合和解析的实验配置，包含 experiment 节点。
         context:
             仓库位置与路径策略；未提供时要求从仓库根目录调用。
+        resume_dir:
+            可选固定目录；若其中已存在 experiment_result.yaml 则跳过已成功任务继续执行。
+        on_job_update:
+            可选任务完成/跳过回调，用于驱动外部进度条。
 
     Returns:
         实验结果。continue 策略下，部分任务失败时返回 failed 状态。
@@ -197,57 +205,82 @@ def run_experiment(
         context
         if context is not None
         else require_repository_root()
-    )#
+    )
     settings = deepcopy(cfg["experiment"])
     on_error = settings.get("on_error", "raise")
 
-    # 1. 准备本次实验的独立记录目录。
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    experiment_id = f"{timestamp}-{uuid4().hex[:8]}"
+    # 1. 若指定 resume_dir 且已有结果记录，则复用目录；否则新建目录。
+    if resume_dir is not None:
+        output_dir = resolve_under_root(
+            repository.root,
+            resume_dir,
+            allowed_root=RUNS_ROOT,
+            field="experiment.resume_dir",
+            allow_absolute=repository.allow_absolute_paths,
+        )
+    else:
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        experiment_id = f"{timestamp}-{uuid4().hex[:8]}"
+        output_dir = resolve_under_root(
+            repository.root,
+            (
+                Path(settings.get("output_dir", "runs/experiments"))
+                / settings["name"]
+                / experiment_id
+            ),
+            allowed_root=RUNS_ROOT,
+            field="experiment.output_dir",
+            allow_absolute=repository.allow_absolute_paths,
+        )
 
-    output_dir = resolve_under_root(
-        repository.root,
-        (
-            Path(settings.get("output_dir", "runs/experiments"))
-            / settings["name"]
-            / experiment_id
-        ),
-        allowed_root=RUNS_ROOT,
-        field="experiment.output_dir",
-        allow_absolute=repository.allow_absolute_paths,
-    )
-    output_dir.mkdir(parents=True, exist_ok=False)
+    result_file = output_dir / "experiment_result.yaml"
+    is_resuming = resume_dir is not None and result_file.exists()
 
-    # 2. 创建实验与任务的初始状态。
-    state = collect_experiment_result(
-        name=settings["name"],
-        output_dir=output_dir,
-        started_at=now_iso(),
-        finished_at=None,
-        status="running",
-        jobs=create_job_records(settings["jobs"]),
-    )
-    current_job: ExperimentJobResult | None = None
-
-    try:
+    if is_resuming:
+        state = read_yaml(result_file)
+        state["status"] = "running"
+        state["finished_at"] = None
+        state["error"] = None
+    else:
+        output_dir.mkdir(parents=True, exist_ok=resume_dir is not None)
+        state = collect_experiment_result(
+            name=settings["name"],
+            output_dir=output_dir,
+            started_at=now_iso(),
+            finished_at=None,
+            status="running",
+            jobs=create_job_records(settings["jobs"]),
+        )
         write_yaml(
             output_dir / "experiment_config.yaml",
             deepcopy(cfg),
         )
+
+    current_job: ExperimentJobResult | None = None
+
+    try:
         _save_progress(state)
 
-        # 3. 按配置顺序执行任务，在任务开始和结束时保存状态。
+        # 2. 按配置顺序执行任务；已成功的任务直接跳过。
         for job in state["jobs"]:
+            if job["status"] == "success":
+                if on_job_update is not None:
+                    on_job_update(job)
+                continue
+
             current_job = job
             job["status"] = "running"
             job["started_at"] = now_iso()
+            job["error"] = None
             _save_progress(state)
 
             job_dir = output_dir / "jobs" / f"{job['index']:03d}"
             _run_job(job, repository, job_dir, on_error)
 
             _save_progress(state)
-            current_job = None #
+            if on_job_update is not None:
+                on_job_update(job)
+            current_job = None
 
         # 4. 汇总整组任务的最终状态。
         has_failure = any(

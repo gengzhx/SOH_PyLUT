@@ -11,18 +11,18 @@ PIKAN 具有最优预测精度或拐点误差。最终结论以冻结对象的�
 
 ## 2. 入口与配置
 
-| 路径 | 职责 |
-| --- | --- |
-| `workflows/baseline/run.py` | 阶段编排、预算展开、配置/代码来源记录、冻结清单 |
-| `configs/experiment/soh_baseline.yaml` | 六模型清单、最终 seed、搜索 seed、搜索入口、评价角色 |
+| 路径                                        | 职责                                                  |
+| ------------------------------------------- | ----------------------------------------------------- |
+| `workflows/baseline/run.py`               | 阶段编排、预算展开、配置/代码来源记录、冻结清单       |
+| `configs/experiment/soh_baseline.yaml`    | 六模型清单、最终 seed、搜索 seed、搜索入口、评价角色  |
 | `configs/experiment/soh_loss_search.yaml` | 显式声明 PINN/PIKAN 两个 `type: hpo` job 及执行顺序 |
-| `configs/trainer/soh.yaml` | 正式 epoch 预算及完整 split 的批数限制 |
-| `configs/training/soh_*.yaml` | 六模型正式训练配方，继承同一 `soh_base` |
-| `configs/hpo/soh_physics_loss.yaml` | 共享的 7×7 权重网格与验证 MSE 目标 |
-| `configs/hpo/soh_{pinn,pikan}_loss.yaml` | 两个物理模型的具名搜索入口 |
-| `src/soh_pylut/evaluation/baselines.py` | 原 Task 的最佳 checkpoint 评价及双端点预测收集 |
-| `src/soh_pylut/evaluation/comparison.py` | 逐电池指标、独立 seed 统计和 CSV/YAML 导出 |
-| `src/soh_pylut/evaluation/knee.py` | 连续铰链拟合的拐点检测与百分比误差 |
+| `configs/trainer/soh.yaml`                | 正式 epoch 预算及完整 split 的批数限制                |
+| `configs/training/soh_*.yaml`             | 六模型正式训练配方，继承同一 `soh_base`             |
+| `configs/hpo/soh_physics_loss.yaml`       | 共享的 7×7 权重网格与验证 MSE 目标                   |
+| `configs/hpo/soh_{pinn,pikan}_loss.yaml`  | 两个物理模型的具名搜索入口                            |
+| `src/soh_pylut/evaluation/baselines.py`   | 原 Task 的最佳 checkpoint 评价及双端点预测收集        |
+| `src/soh_pylut/evaluation/comparison.py`  | 逐电池指标、独立 seed 统计和 CSV/YAML 导出            |
+| `src/soh_pylut/evaluation/knee.py`        | 连续铰链拟合的拐点检测与百分比误差                    |
 
 参数取值以配置为准。当前正式训练使用 HUST 固定数据版本、batch size 512、
 最多 200 epochs 和单 GPU float32，保留原有验证 MSE 早停及 warmup/cosine 调度。
@@ -108,7 +108,9 @@ uv run --frozen dlrun --config-name=experiment/soh_loss_search --validate-only
 - 拐点位置使用原始 CSV 行序坐标，检测器归一化为观测跨度上的 `[0,1]`。
   对真实曲线与预测曲线使用同一连续铰链拟合、平滑和 BIC 判据。
 
-$$E_{\mathrm{knee}}=100\frac{|\hat c_{\mathrm{knee}}-c_{\mathrm{knee}}|}{c_{\max}-c_{\min}}$$
+$$
+E_{\mathrm{knee}}=100\frac{|\hat c_{\mathrm{knee}}-c_{\mathrm{knee}}|}{c_{\max}-c_{\min}}
+$$
 
 该定义不是“除以真实拐点循环数”的相对误差。真实拐点不可用时记为
 `true_missing`、误差为空；真实存在但预测未检出时记为 `pred_missing`、误差为 100%。

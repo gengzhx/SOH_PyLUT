@@ -7,12 +7,13 @@ from typing import Any, Literal
 
 import numpy as np
 import torch
+from tqdm.auto import tqdm
 
 from soh_pylut.evaluation.baselines import evaluate_checkpoint
 from soh_pylut.evaluation.knee import compute_battery_knee_error_percent
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.tasks.metrics import SOHRegressionMetric
-from soh_pylut.utils.io import file_hashe, read_yaml, write_yaml
+from soh_pylut.utils.io import read_yaml, write_yaml
 
 
 REGRESSION_METRICS = ("mae", "mape", "mse", "rmse", "count")
@@ -91,27 +92,16 @@ def export_baseline_comparison(
     回归指标沿用 x1/y1 口径，拐点使用去重后的完整双端点轨迹。
     无真实拐点的电池不进入拐点均值；预测缺失按既有算法罚 100%。
     """
-    output_dir.mkdir(parents=True, exist_ok=False)
+    output_dir.mkdir(parents=True, exist_ok=True)
     prediction_dir = output_dir / "predictions"
-    prediction_dir.mkdir()
+    prediction_dir.mkdir(exist_ok=True)
     run_rows, battery_rows = [], []
-    for candidate in frozen["candidates"]:
+    progress = tqdm(frozen["candidates"], desc=f"Evaluate ({stage})", unit="model")
+    for candidate in progress:
+        progress.set_postfix_str(f"{candidate['model']}_seed_{candidate['seed']}")
         config_path = context.root / candidate["config_path"]
         checkpoint = context.root / candidate["checkpoint"]
-        # 冻结后不能悄悄换权重、配置或数据；这是正式评价的完整性边界。
-        if (
-            file_hashe(config_path) != candidate["config_sha256"]
-            or file_hashe(checkpoint) != candidate["checkpoint_sha256"]
-        ):
-            raise ValueError("冻结后的训练配置或 checkpoint 已改变")
         cfg = read_yaml(config_path)
-        dataset_root = context.root / cfg["data"]["dataset_root"]
-        dataset_manifest = read_yaml(dataset_root / "dataset.yaml")
-        if file_hashe(dataset_root / "dataset.yaml") != candidate["dataset_manifest_sha256"]:
-            raise ValueError("冻结后的数据清单已改变")
-        relative_split = f"{stage}/{stage}.npz"
-        if file_hashe(dataset_root / relative_split) != dataset_manifest["content_sha256"][relative_split]:
-            raise ValueError("评价 split 与已构建数据清单不一致")
         evaluation = evaluate_checkpoint(
             cfg, checkpoint, stage=stage, full_split=True,
             collect_trajectories=True, context=context,

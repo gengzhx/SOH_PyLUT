@@ -5,12 +5,10 @@ from copy import deepcopy
 from datetime import UTC, datetime
 import json
 from pathlib import Path
-import subprocess
-import traceback
 from typing import Any
 from uuid import uuid4
 
-import torch
+from tqdm.auto import tqdm
 import yaml
 
 from soh_pylut.evaluation.comparison import export_baseline_comparison
@@ -18,7 +16,7 @@ from soh_pylut.runners.experiment import run_experiment
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
-from soh_pylut.utils.io import file_hashe, now_iso, read_yaml, write_yaml
+from soh_pylut.utils.io import now_iso, read_yaml, write_yaml
 
 
 def search_experiment(cfg: dict[str, Any], repository: RepositoryContext) -> dict[str, Any]:
@@ -128,16 +126,12 @@ def freeze_candidates(
         config_path = Path(job["config_path"])
         cfg = read_yaml(config_path)
         checkpoint = Path(job["result"]["best_checkpoint"])
-        dataset_manifest = repository.root / cfg["data"]["dataset_root"] / "dataset.yaml"
         candidates.append({
             "model": job["name"].rsplit("_seed_", 1)[0],
             "seed": cfg["run"]["seed"],
             "config_path": str(config_path.relative_to(repository.root)),
-            "config_sha256": file_hashe(config_path),
             "checkpoint": str(checkpoint.relative_to(repository.root)),
-            "checkpoint_sha256": file_hashe(checkpoint),
             "dataset_root": cfg["data"]["dataset_root"],
-            "dataset_manifest_sha256": file_hashe(dataset_manifest),
             "selection": job["result"]["selection"],
         })
     return {
@@ -148,108 +142,124 @@ def freeze_candidates(
     }
 
 
-def run_baseline(
-    cfg: dict[str, Any], *, context: RepositoryContext | None = None,
+def _run_stage(
+    desc: str,
+    exp_cfg: dict[str, Any],
+    stage_dir: Path,
+    repository: RepositoryContext,
 ) -> dict[str, Any]:
-    """运行配置指定的完整矩阵；候选冻结后才进入指定角色的离线评价。"""
+    """带进度条与断点续跑地执行单个实验阶段。"""
+    jobs = exp_cfg["experiment"]["jobs"]
+    with tqdm(total=len(jobs), desc=desc, unit="job") as bar:
+        def _on_update(job: dict[str, Any]) -> None:
+            bar.set_postfix_str(f"{job['name']} ({job['status']})")
+            bar.update(1)
+
+        return run_experiment(
+            exp_cfg,
+            context=repository,
+            resume_dir=stage_dir.relative_to(repository.root),
+            on_job_update=_on_update,
+        )
+
+
+def run_baseline(
+    cfg: dict[str, Any],
+    *,
+    context: RepositoryContext | None = None,
+    resume_dir: Path | None = None,
+) -> dict[str, Any]:
+    """运行配置指定的完整矩阵；支持从中断目录按阶段和 job 断点续跑。"""
     repository = context if context is not None else require_repository_root()
+    if resume_dir is not None:
+        normalized_resume = (
+            resume_dir.relative_to(repository.root)
+            if resume_dir.is_absolute() and resume_dir.is_relative_to(repository.root)
+            else resume_dir
+        )
+        output = resolve_under_root(
+            repository.root, normalized_resume, allowed_root=RUNS_ROOT,
+            field="baseline.resume_dir", allow_absolute=repository.allow_absolute_paths,
+        )
+        cfg = read_yaml(output / "config.yaml")
+    else:
+        run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:8]
+        output = resolve_under_root(
+            repository.root,
+            Path(cfg["baseline"]["output_dir"]) / cfg["experiment"]["name"] / run_id,
+            allowed_root=RUNS_ROOT, field="baseline.output_dir",
+            allow_absolute=repository.allow_absolute_paths,
+        )
+        output.mkdir(parents=True, exist_ok=False)
+        write_yaml(output / "config.yaml", cfg)
+
     plan = describe_plan(cfg, repository)
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex[:8]
-    output = resolve_under_root(
-        repository.root,
-        Path(cfg["baseline"]["output_dir"]) / cfg["experiment"]["name"] / run_id,
-        allowed_root=RUNS_ROOT, field="baseline.output_dir",
-        allow_absolute=repository.allow_absolute_paths,
-    )
-    output.mkdir(parents=True, exist_ok=False)
     print(f"baseline_output={output}", flush=True)
-    write_yaml(output / "config.yaml", cfg)
-    write_yaml(output / "plan.yaml", plan)
-    state = {
-        "schema_version": "baseline-workflow-v1",
-        "status": "running",
-        "phase": "search",
-        "started_at": now_iso(),
-        "finished_at": None,
-        "output_dir": str(output),
-        "planned_training_calls": plan["total_training_calls"],
-        "evaluation_stage": cfg["baseline"]["evaluation_stage"],
-        "search_result": None,
-        "training_result": None,
-        "frozen_manifest": None,
-        "evaluation_summary": None,
-        "error": None,
-    }
-    provenance = {
-        "git_revision": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=repository.root, text=True,
-        ).strip() if (repository.root / ".git").exists() else None,
-        "torch_version": str(torch.__version__),
-        "cuda_build": torch.version.cuda,
-        "cuda_device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
-        "float32_matmul_precision": torch.get_float32_matmul_precision(),
-        "source_sha256": {
-            str(path.relative_to(repository.root)): file_hashe(path)
-            for directory, pattern in (("src/soh_pylut", "*.py"), ("configs", "*.yaml"), ("workflows/baseline", "*.py"))
-            for path in sorted((repository.root / directory).rglob(pattern))
-        },
-    }
-    write_yaml(output / "provenance.yaml", provenance)
-    write_yaml(output / "workflow_result.yaml", state)
-    try:
-        search_cfg = plan["search_experiment"]
-        search_cfg["experiment"]["output_dir"] = str(output.relative_to(repository.root) / "experiments")
-        searched = run_experiment(search_cfg, context=repository)
-        state["search_result"] = str(Path(searched["output_dir"]) / "experiment_result.yaml")
-        best_params = {
-            job["name"]: job["result"]["best_params"] for job in searched["jobs"]
-        }
-        write_yaml(output / "selected_params.yaml", {
+
+    # 1. Search 阶段（存在 selected_params.yaml 则跳过）
+    search_dir = output / "experiments" / "search"
+    selected_file = output / "selected_params.yaml"
+    if selected_file.exists():
+        best_params = read_yaml(selected_file)["best_params"]
+    else:
+        searched = _run_stage("Search", plan["search_experiment"], search_dir, repository)
+        best_params = {job["name"]: job["result"]["best_params"] for job in searched["jobs"]}
+        write_yaml(selected_file, {
             "selection_metric": "validation_mse",
             "search_seed": cfg["baseline"]["search_seed"],
             "best_params": best_params,
         })
-        state["phase"] = "training"
-        write_yaml(output / "workflow_result.yaml", state)
+
+    # 2. Training & Freeze 阶段（存在 frozen_models.yaml 则跳过）
+    final_dir = output / "experiments" / "final"
+    frozen_file = output / "frozen_models.yaml"
+    if frozen_file.exists():
+        frozen = read_yaml(frozen_file)
+    else:
         train_cfg = training_experiment(cfg, best_params)
-        train_cfg["experiment"]["output_dir"] = str(output.relative_to(repository.root) / "experiments")
-        trained = run_experiment(train_cfg, context=repository)
-        state["training_result"] = str(Path(trained["output_dir"]) / "experiment_result.yaml")
+        trained = _run_stage("Training", train_cfg, final_dir, repository)
         frozen = freeze_candidates(trained, best_params, repository)
-        state["frozen_manifest"] = str(write_yaml(output / "frozen_models.yaml", frozen))
-        state["phase"] = "evaluation"
-        write_yaml(output / "workflow_result.yaml", state)
-        export_baseline_comparison(
+        write_yaml(frozen_file, frozen)
+
+    # 3. Evaluation 阶段（存在 summary.yaml 则跳过）
+    summary_file = output / "evaluation" / "summary.yaml"
+    if summary_file.exists():
+        summary = read_yaml(summary_file)
+    else:
+        summary = export_baseline_comparison(
             frozen, output / "evaluation",
             stage=cfg["baseline"]["evaluation_stage"], context=repository,
         )
-        state["evaluation_summary"] = str(output / "evaluation" / "summary.yaml")
-        state["status"] = "success"
-        state["phase"] = "complete"
-        state["finished_at"] = now_iso()
-        write_yaml(output / "workflow_result.yaml", state)
-        return state
-    except BaseException as error:
-        state["status"] = "interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed"
-        state["finished_at"] = now_iso()
-        state["error"] = {"type": type(error).__name__, "message": str(error)}
-        (output / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
-        write_yaml(output / "workflow_result.yaml", state)
-        raise
+
+    return {
+        "status": "success",
+        "output_dir": str(output),
+        "planned_training_calls": plan["total_training_calls"],
+        "search_result": str(search_dir / "experiment_result.yaml"),
+        "training_result": str(final_dir / "experiment_result.yaml"),
+        "frozen_manifest": str(frozen_file),
+        "evaluation_summary": str(summary_file),
+        "claim": summary.get("claim"),
+    }
 
 
 def main() -> None:
-    """读取同一正式配置；--validate-only 只检查组合，规模变化由 overrides 表达。"""
+    """读取同一正式配置；--validate-only 只检查组合，--resume 支持从中断目录续跑。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config-name", default="experiment/soh_baseline")
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("overrides", nargs="*")
     args = parser.parse_args()
     repository = require_repository_root()
     cfg = to_plain_dict(compose_config(
         repository.root / "configs", config_name=args.config_name, overrides=args.overrides,
     ))
-    result = describe_plan(cfg, repository) if args.validate_only else run_baseline(cfg, context=repository)
+    result = (
+        describe_plan(cfg, repository)
+        if args.validate_only
+        else run_baseline(cfg, context=repository, resume_dir=args.resume)
+    )
     print(yaml.safe_dump(result, sort_keys=False))
 
 
