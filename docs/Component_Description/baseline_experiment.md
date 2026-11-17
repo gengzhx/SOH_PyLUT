@@ -14,14 +14,16 @@ PIKAN 具有最优预测精度或拐点误差。最终结论以冻结对象的�
 | 路径                                        | 职责                                                  |
 | ------------------------------------------- | ----------------------------------------------------- |
 | `workflows/baseline/run.py`               | 阶段编排、预算展开、配置/代码来源记录、冻结清单       |
+| `workflows/baseline/report.py`            | 冻结候选对比、baseline 胜出判定与 CSV/YAML 导出       |
+| `workflows/baseline/summarize.py`         | 从实验结果重算 best checkpoint 综合指标               |
 | `configs/experiment/soh_baseline.yaml`    | 六模型清单、最终 seed、搜索 seed、搜索入口、评价角色  |
 | `configs/experiment/soh_loss_search.yaml` | 显式声明 PINN/PIKAN 两个 `type: hpo` job 及执行顺序 |
 | `configs/trainer/soh.yaml`                | 正式 epoch 预算及完整 split 的批数限制                |
 | `configs/training/soh_*.yaml`             | 六模型正式训练配方，继承同一 `soh_base`             |
 | `configs/hpo/soh_physics_loss.yaml`       | 共享的 7×7 权重网格与验证 MSE 目标                   |
 | `configs/hpo/soh_{pinn,pikan}_loss.yaml`  | 两个物理模型的具名搜索入口                            |
-| `src/soh_pylut/evaluation/baselines.py`   | 原 Task 的最佳 checkpoint 评价及双端点预测收集        |
-| `src/soh_pylut/evaluation/comparison.py`  | 逐电池指标、独立 seed 统计和 CSV/YAML 导出            |
+| `src/soh_pylut/evaluation/evaluator.py`   | 原 Task / checkpoint 评价及双端点轨迹收集             |
+| `src/soh_pylut/evaluation/trajectory.py`  | 逐电池指标汇总与跨 seed 通用统计聚合                  |
 | `src/soh_pylut/evaluation/knee.py`        | 连续铰链拟合的拐点检测与百分比误差                    |
 
 参数取值以配置为准。当前正式训练使用 HUST 固定数据版本、batch size 512、

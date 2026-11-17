@@ -28,8 +28,8 @@ pair 级划分。默认配方和原论文数字不能直接构成同协议对比
 | `configs/model/soh_*.yaml`                       | 六模型结构和输入输出字段                    |
 | `configs/training/soh_base.yaml`、`soh_*.yaml` | 共享正式基础配方和六个具名入口           |
 | `configs/experiment/soh_baseline.yaml`     | 六个 train job 的有序清单与完整 workflow 设置 |
-| `src/soh_pylut/evaluation/baselines.py`          | 最佳 checkpoint 独立评价与实验结果汇总      |
-| `workflows/baseline/{run,summarize}.py`           | 正式阶段编排及独立重算综合指标 |
+| `src/soh_pylut/evaluation/evaluator.py`          | 原 Task 与最佳 checkpoint 独立评价        |
+| `workflows/baseline/{run,report,summarize}.py`    | 正式阶段编排、对比导出及独立重算综合指标 |
 
 ```text
 已构建 HUST 版本 → TemplateDataModule → SOHPairDataset → 默认 collate

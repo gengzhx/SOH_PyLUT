@@ -22,7 +22,7 @@ HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损�
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
 | 数据构建 | 四源适配器、XJTU/HUST 配置组；四源 fixture 通过，真实 XJTU 读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
 | 训练数据与模型 | SOH pair Dataset、六模型、监督/物理训练、正式配方与 CPU 缩减验证 | 执行完整正式矩阵并独立判断效果；压缩表示仍待实现 |
-| 阶段处理 | 已有 `workflows/baseline/{run,summarize}.py`，搜索/独立训练/冻结评价复用公共 runner | 后续压缩等阶段按需增加入口 |
+| 阶段处理 | 已有 `workflows/baseline/{run,report,summarize}.py`，搜索/独立训练/冻结评价复用公共 runner | 后续压缩等阶段按需增加入口 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
 实现存在不等于所有配置组合均已通过验证，框架支持范围以
@@ -98,11 +98,11 @@ HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损�
 上述 SOH 构建及六模型训练链已实现，SOH 配方默认为正式预算；
 小规模验证通过同一路径覆盖预算，不另行维护 smoke 配置。
 `run_experiment` 保存各 job 配置；`workflows/baseline/summarize.py` 调用
-`evaluation/baselines.py`，使用原 Task 重算最佳 checkpoint 的样本级指标。
+`evaluation/evaluator.py`，使用原 Task 重算最佳 checkpoint 的样本级指标。
 `workflows/baseline/run.py` 在公共 train/HPO 能力之上组织完整基线实验，
 搜索清单由 `configs/experiment/soh_loss_search.yaml` 显式声明两个 HPO job，
 workflow 在搜索结束后传递最优系数并展开最终 seed 训练，不修改公共 runner，
-再通过 `evaluation/comparison.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
+再通过 `workflows/baseline/report.py` 编排 `evaluation/trajectory.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
 压缩、后校准、论文归档及模型资产导出仍为目标设计。SOH 六模型的激活、初始化、损失和
 优化语义已独立对齐，组件及验证边界见 [SOH 六模型](docs/Component_Description/soh_models.md)。
 
@@ -192,8 +192,8 @@ src/soh_pylut/
 │   ├── cost.py
 │   └── artifacts.py                # 压缩资产的保存与读取
 ├── evaluation/
-│   ├── baselines.py                # 已实现：最佳权重评价、双端点轨迹收集
-│   ├── comparison.py               # 已实现：逐电池/seed 评价与基线导出
+│   ├── evaluator.py                # 已实现：Task/checkpoint 评价、双端点轨迹收集
+│   ├── trajectory.py               # 已实现：逐电池指标汇总与跨 seed 通用统计
 │   ├── knee.py                     # 已接入：连续铰链拟合的百分比拐点误差
 │   ├── regression.py
 │   ├── dynamics.py
