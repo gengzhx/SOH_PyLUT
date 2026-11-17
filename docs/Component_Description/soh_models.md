@@ -6,10 +6,12 @@
 PIKAN，并将其接入现有 `run_train` 和串行实验编排。参考来源、固定版本及
 许可证状态见 [参考索引](../../reference_code/INDEX.md)。
 
-当前交付为 CPU 功能验证：HUST 已有数据版本、六模型前向/训练/保存/重载、
-样本级指标和最佳 checkpoint 评价。默认只执行单轮单批次 smoke，
-没有执行正式训练、超参数搜索、多 seed 性能实验或论文数值复现。
-不实现逐电池评价、完整轨迹、剪枝、LUT、量化或后校准。
+已接入 HUST 数据版本、六模型前向/训练/保存/重载、样本级指标和最佳 checkpoint 评价。
+默认配方现为 batch size 512、最多 200 epochs、单 GPU 的正式配方；
+小规模验证通过调用时覆盖预算，不保留独立 smoke 配置。
+损失系数搜索、多 seed 训练及逐电池完整轨迹/拐点评价见
+[正式基线实验](baseline_experiment.md)。代码和配方可用不代表正式矩阵已经运行，
+不包含剪枝、LUT、量化或后校准。
 
 SOH 数据使用本项目已有的电池级划分及离线逐 CSV 归一化，不复刻参考的
 pair 级划分。默认配方和原论文数字不能直接构成同协议对比。
@@ -24,10 +26,10 @@ pair 级划分。默认配方和原论文数字不能直接构成同协议对比
 | `src/soh_pylut/modeling/layers/bspline_kan.py`   | KAN 网络和完整 B-spline 边函数              |
 | `configs/data/soh_hust_pairs.yaml`               | HUST 读取、无二次归一化及 DataLoader        |
 | `configs/model/soh_*.yaml`                       | 六模型结构和输入输出字段                    |
-| `configs/training/soh_base.yaml`、`soh_*.yaml` | 共享 smoke 基础配方和六个具名入口           |
-| `configs/experiment/soh_baseline_smoke.yaml`     | 六个 train job 的有序清单                   |
+| `configs/training/soh_base.yaml`、`soh_*.yaml` | 共享正式基础配方和六个具名入口           |
+| `configs/experiment/soh_baseline.yaml`     | 六个 train job 的有序清单与完整 workflow 设置 |
 | `src/soh_pylut/evaluation/baselines.py`          | 最佳 checkpoint 独立评价与实验结果汇总      |
-| `workflows/baseline/summarize.py`                | 保存综合指标 CSV/YAML                       |
+| `workflows/baseline/{run,summarize}.py`           | 正式阶段编排及独立重算综合指标 |
 
 ```text
 已构建 HUST 版本 → TemplateDataModule → SOHPairDataset → 默认 collate
@@ -52,6 +54,7 @@ Dataset 输入为一个 split 的六字段 NumPy 数组，输出同名 CPU Tenso
 | `x1/x2`          | `[B,17]` | float32，当前/下一保留记录，末列为归一化循环坐标 |
 | `y1/y2`          | `[B,1]`  | float32，SOH 比例                                |
 | `cycle_index1/2` | `[B]`    | int64，原始 CSV 行序                             |
+| `battery_index` | `[B]` | 新版本可选的 int64，split 内电池轨迹编号；逐电池评价必需 |
 | `sample_id`      | `[B]`    | int64，split 内 pair 索引，不是电池 ID           |
 
 `transform: null` 不做二次归一化；`collate: null` 使用默认组批。
@@ -112,7 +115,7 @@ SOH、MAE、RMSE 和 MAPE 都保持比例单位；MAPE 为 `0.01` 时表示 `1%`
 它不恢复优化器、不训练、不写 checkpoint、不自动选择候选。
 单次 CLI 训练的调用方需自行保留原配置；实验 job 已自动保存 `config.yaml`。
 
-默认保留原 smoke 批数限制；`full_split=True` 才使用整个指定角色。
+默认保留原配置批数限制；正式配方本身评价完整 split，`full_split=True` 可显式解除调用方的批数限制。
 返回值含数据根目录、checkpoint、stage、batch_limit 和指标。
 汇总脚本每次创建独立导出目录，生成 `summary.csv`、`summary.yaml`，
 保留失败/未运行 job 的状态，不填零分，不自动计算多 seed 置信区间。
@@ -124,24 +127,28 @@ SOH、MAE、RMSE 和 MAPE 都保持比例单位；MAPE 为 `0.01` 时表示 `1%`
 ```bash
 uv run --frozen dltrain --config-name=training/soh_mlp --validate-only
 uv run --frozen dltrain --config-name=training/soh_pikan
-uv run --frozen dlrun --config-name=experiment/soh_baseline_smoke
+uv run --frozen python workflows/baseline/run.py --validate-only
 ```
 
-前两条可替换为其余模型名称。所有 SOH 训练入口默认都是 smoke：
-单 epoch、单训练批次、单验证批次、CPU、关闭 post-fit Test。
-物理模型的 alpha/beta 来自配置，默认值只是功能验证值，没有选参结果。
-不要仅修改 epoch 数就将该配方称为正式实验：batch 限制、批大小、
-LR 总预算、早停、seed、数据版本和测试策略也必须一并确定。
+前两条可替换为其余模型名称。训练入口默认使用正式预算，并关闭 post-fit Test。
+物理模型的 alpha/beta 来自配置，默认值不代表已完成选参；
+完整实验必须使用正式 workflow 先搜索系数，再组织独立 seed 训练和冻结评价。
+轻量 CPU 验证可对同一配方覆盖 `runtime=cpu trainer.max_epochs=1
+trainer.limit_train_batches=1 trainer.limit_val_batches=1`，不能据此判断性能。
+
+独立示例 `hpo/soh_mlp` 搜索峰值学习率时，下界不能低于固定 warmup 起点；
+当前搜索范围已满足 `LinearLR` 的这一契约。若扩大搜索范围，必须同步定义
+相容的 warmup 设置，不应靠禁用异常绕过调度器约束。
 
 将 `EXPERIMENT_ID` 替换为上一步返回的实验目录名：
 
 ```bash
 uv run --frozen python workflows/baseline/summarize.py \
-  runs/experiments/soh_baseline_smoke/EXPERIMENT_ID/experiment_result.yaml
+  runs/experiments/hust_baseline/EXPERIMENT_ID/experiment_result.yaml
 ```
 
-默认重算验证集一个批次。`--full-split` 显式改为完整验证集；
-`--stage test` 显式使用测试角色。本阶段未对真实 HUST 执行后两种扩展评价。
+默认按来源训练配置重算验证集；正式配方为完整验证集。
+`--full-split` 可解除来源配置的限制；`--stage test` 显式使用测试角色。
 本例不自动查找“最新”实验，也不根据 Test 反馈选模。
 
 ## 7. 验证与限制
@@ -154,15 +161,15 @@ uv run --frozen python workflows/baseline/summarize.py \
 - `test_soh_baseline_training.py`：HUST fixture 从 CSV 构建到六模型实验，
   最佳权重全 split 评价、fixture post-fit Test、epoch 边界续训、CSV/YAML 导出。
 
-执行 `uv run --frozen python -m pytest -q`，全套 87 项通过，其中本组件新增
-44 项。实际 HUST 六模型各完成一个训练和验证批次，并完成最佳权重的 smoke
-综合指标导出；未做正式训练或性能排序。
+使用 `uv run --frozen python -m pytest -q` 运行完整测试。
+实际 HUST 六模型已通过单 GPU 小规模训练及完整验证集指标/拐点导出，
+验证边界见 [正式基线实验](baseline_experiment.md)；未完成正式矩阵或正式性能排序。
 
 另做本地只读参考核对：相同 seed、输入和 eval 状态下，六模型预测完全一致，
 PINN/PIKAN 的 u/u_x/u_t/F/f 也一致。测试保留数值观测，不依赖参考包。
 固定 seed 数值测试并不意味着跨 PyTorch、硬件和线性代数后端逐 bit 一致。
 
-当前验证范围为 CPU/float32；没有声明 CUDA、多卡、混合精度或精确重放
-mid-epoch 中断。学习率和两个优化器的标准 epoch 边界恢复已有测试。
+当前已验证 CPU 和单 GPU float32 的小规模路径；没有声明 CUDA 正式收敛、
+多卡、混合精度或精确重放 mid-epoch 中断。学习率和两个优化器的标准 epoch 边界恢复已有测试。
 默认 DataModule/Reader 仍一次加载三个有标签角色；关闭 Test 计算不等于
 未读取 Test 数组或实现严格访问封存。单轮指标只证明功能，不代表模型性能。

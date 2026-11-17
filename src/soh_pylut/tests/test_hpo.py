@@ -48,7 +48,10 @@ def hpo_config(repository):
     cfg["hpo"]["output_dir"] = "runs/hpo_test"
     cfg["hpo"]["overrides"].extend(
         [
+            "runtime=cpu",
             "trainer.max_epochs=1",
+            "trainer.limit_train_batches=1",
+            "trainer.limit_val_batches=1",
             "trainer.enable_progress_bar=false",
             "trainer.enable_model_summary=false",
         ]
@@ -311,8 +314,11 @@ def test_hpo_runs_real_training_and_saves_checkpoints(repository, hpo_config):
         checkpoint = torch.load(
             train_result["best_checkpoint"], map_location="cpu", weights_only=False
         )
-        actual_lr = checkpoint["optimizer_states"][0]["param_groups"][0]["lr"]
-        assert actual_lr == trial["params"]["task.optimizer.lr"]
+        group = checkpoint["optimizer_states"][0]["param_groups"][0]
+        sampled_lr = trial["params"]["task.optimizer.lr"]
+        # 原始采样值必须精确保留；调度器乘除后的结果允许一个 float64 ULP。
+        assert group["initial_lr"] == sampled_lr
+        assert abs(group["lr"] - sampled_lr) <= math.ulp(sampled_lr)
     saved_cfg = read_yaml(Path(result["best_train_config_path"]))
     assert saved_cfg["execution"]["post_fit_test"] is False
     for path, value in result["best_params"].items():

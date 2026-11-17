@@ -1,0 +1,15 @@
+# @package _global_
+defaults:
+  - /experiment
+  - _self_
+
+experiment:
+  name: hust_loss_search
+  on_error: raise
+  jobs:
+    - name: pinn
+      type: hpo
+      config_name: hpo/soh_pinn_loss
+    - name: pikan
+      type: hpo
+      config_name: hpo/soh_pikan_loss

@@ -5,7 +5,7 @@ defaults:
   - override /task: soh_physics
   - _self_
 run:
-  experiment: soh_pinn_smoke
+  experiment: soh_pinn
 callbacks:
   early_stopping:
     patience: 21

@@ -60,10 +60,15 @@ def baseline_run(tmp_path_factory):
     }, root=root)
     repository = require_repository_root(root)
     cfg = to_plain_dict(compose_config(
-        root / "configs", config_name="experiment/soh_baseline_smoke",
+        root / "configs", config_name="experiment/soh_baseline",
     ))
     for job in cfg["experiment"]["jobs"]:
         job["overrides"] = [
+            "runtime=cpu",
+            "trainer.max_epochs=1",
+            "trainer.limit_train_batches=1",
+            "trainer.limit_val_batches=1",
+            "trainer.limit_test_batches=1",
             "data.dataloader.train.batch_size=4",
             "data.dataloader.val.batch_size=4",
             "data.dataloader.test.batch_size=5",
@@ -175,7 +180,7 @@ def test_resume_restores_optimizers_scheduler_and_epoch(baseline_run, name):
     # 停止代替 epoch-boundary 恢复，两者在 Lightning 中不是同一契约。
     cfg["trainer"]["max_epochs"] = 1
     cfg["task"]["lr_schedule"]["scheduler"]["total_epochs"] = 3
-    # 确保每轮都更新 last.ckpt，不因单批 smoke 验证指标波动而跳过末轮保存。
+    # 确保每轮都更新 last.ckpt，不因单批验证指标波动而跳过末轮保存。
     cfg["callbacks"]["model_checkpoint"]["save_top_k"] = -1
     physics = name in ("pinn", "pikan")
     first = run_train(cfg, context=repository)

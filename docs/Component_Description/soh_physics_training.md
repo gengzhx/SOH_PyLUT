@@ -16,7 +16,7 @@ Lightning 手动优化；PINN 和 PIKAN 使用同一个 Task。
 | `configs/task/soh_common.yaml` | 输出监督和 LR 调度的共享配置 |
 | `configs/task/soh_physics.yaml` | 双优化器及损失权重 |
 | `configs/model/soh_pinn.yaml`、`soh_pikan.yaml` | 两种网络组成 |
-| `configs/training/soh_pinn.yaml`、`soh_pikan.yaml` | 可执行 smoke 配方 |
+| `configs/training/soh_pinn.yaml`、`soh_pikan.yaml` | 正式训练配方；小规模验证通过 overrides 表达 |
 
 公共训练机制见 [run_train](../Module_Description/run_train.md)，数据、网络、
 综合评价和最小用法见 [SOH 六模型](soh_models.md)，不在本文复制完整配置。
@@ -61,7 +61,8 @@ $$L=L_{\mathrm{data}}+\alpha L_{\mathrm{pde}}+\beta L_{\mathrm{mono}}$$
 `physics_pair_loss` 返回总损失、data/pde/monotonic 分项和同次计算的 u1。
 标签差引导项保留 sum，而不是 batch mean，因此其量级依赖批大小。
 不能为了“统一尺度”静默改变归约或在改变批大小后宣称训练目标完全等效。
-alpha/beta 为配置参数；本阶段未执行参考的权重网格搜索。
+alpha/beta 为配置参数。49 组权重搜索、参数冻结与独立训练由
+[正式基线实验](baseline_experiment.md) 组织，不在 Task 内实现。
 
 训练日志 `train_loss` 是物理总损失，`train/data_loss`、
 `train/pde_loss`、`train/monotonic_loss` 为各分项。
@@ -91,7 +92,7 @@ checkpoint 由 Lightning 保存完整网络、两个 optimizer、scheduler 和 c
 `build_warmup_cosine_lr` 使用 PyTorch 原生 `LinearLR`、`CosineAnnealingLR` 与 `SequentialLR`
 组合实现线性 warmup 与余弦退火，预算来自配置而不是早停后的实际 epoch 数。
 optimizer 初始 `lr` 设为峰值学习率，从 `warmup_lr` 线性升至峰值后余弦衰减至 `final_lr`；
-当 `total_epochs <= warmup_epochs`（如单轮 smoke）时仅返回 `LinearLR`，避免退火区间长度非正。
+当 `total_epochs <= warmup_epochs`（如缩减预算验证）时仅返回 `LinearLR`，避免退火区间长度非正。
 
 ## 5. 验证、测试和模型选择
 
@@ -123,6 +124,8 @@ DDMM 虽不参与推理，仍保存在物理模型 checkpoint 中。
 `test_soh_baseline_models.py`、`test_soh_baseline_training.py`。
 完整测试命令见 [六模型文档](soh_models.md)。
 
-尚未验证正式收敛、最优 alpha/beta、跨数据集效果、CUDA、多卡、混合精度、
+已通过真实 HUST 单 GPU float32 的缩减搜索与独立训练路径，
+详见 [正式基线实验](baseline_experiment.md)。
+尚未验证正式收敛、最优 alpha/beta、跨数据集效果、多卡、混合精度、
 梯度累积或 mid-epoch 精确续训。不要仅在 Trainer 中增加梯度累积/裁剪选项，
 就假设手动优化 Task 会自动遵守自动优化的全部策略。

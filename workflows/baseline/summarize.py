@@ -13,7 +13,7 @@ from soh_pylut.utils.io import read_yaml, write_yaml
 
 
 def main() -> None:
-    """默认只汇总 smoke 验证集；--full-split 显式解除评价批数限制。"""
+    """重算指定角色的指标；--full-split 显式解除调用方设置的批数限制。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment_result", type=Path)
     parser.add_argument("--stage", choices=("val", "test"), default="val")

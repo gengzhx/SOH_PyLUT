@@ -11,6 +11,7 @@ hpo:
   search_space:
     task.optimizer.lr:
       type: float
-      low: 1.0e-4
+      # 固定 warmup_lr=0.002，峰值不能低于 warmup 起点（LinearLR 契约）。
+      low: 0.002
       high: 1.0e-2
       log: true

@@ -3,4 +3,4 @@ defaults:
   - soh_base
   - _self_
 run:
-  experiment: soh_mlp_smoke
+  experiment: soh_mlp

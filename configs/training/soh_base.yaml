@@ -4,8 +4,8 @@ defaults:
   - override /data: soh_hust_pairs
   - override /model: soh_mlp
   - override /task: soh_regression
-  - override /trainer: soh_smoke
-  - override /runtime: cpu
+  - override /trainer: soh
+  - override /runtime: gpu
   - override /tracking: "off"
   - override /callbacks:
       - soh_checkpoint
@@ -13,15 +13,15 @@ defaults:
   - _self_
 
 run:
-  experiment: soh_baseline_smoke
+  experiment: soh_baseline
   seed: 0
 execution:
   post_fit_test: false
 data:
   dataloader:
     train:
-      batch_size: 16
+      batch_size: 512
     val:
-      batch_size: 32
+      batch_size: 512
     test:
-      batch_size: 32
+      batch_size: 512

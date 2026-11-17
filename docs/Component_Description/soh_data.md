@@ -20,8 +20,8 @@ SOH 通过现有 Adapter 接口接入，不修改公共 Builder；`dataset.yaml`
 | `src/soh_pylut/data_build/processing.py`     | 四源共用的清洗、SOH 换算和归一化         |
 | `src/soh_pylut/data_build/schema.py`         | 内存中的轨迹、数据集、split 及特征顺序   |
 | `src/soh_pylut/data_build/splits.py`         | 电池角色分配及按角色归类轨迹             |
-| `src/soh_pylut/data_build/storage.py`        | 三个角色的六字段 NPZ 保存与读回          |
-| `src/soh_pylut/data/datasets.py`             | 六字段数组转换为训练样本字典，不二次处理 |
+| `src/soh_pylut/data_build/storage.py`        | 三个角色的七字段 NPZ 保存与读回          |
+| `src/soh_pylut/data/datasets.py`             | 六核心字段与可选 battery_index 转换为样本字典，不二次处理 |
 | `configs/dataset_build/XJTU.yaml`            | 当前单来源配置示例，作为配置组成员使用   |
 | `src/soh_pylut/tests/test_soh_data_build.py` | 四源 fixture、清洗、划分及构建读回测试   |
 
@@ -211,7 +211,7 @@ batch 含上述字段（`battery_index` 在输入存在时透传）及 split 内
 - 仅循环位置超过 3σ 时，合法测量记录仍被保留。
 - 配置比例、seed 重现性，电池角色互斥及 pair 成员完整覆盖。
 - 同一 battery_id 的多条轨迹始终同组；电池数不足时不退回 pair 切分。
-- 四源 fixture 的六字段 NPZ 形状/dtype、公共描述文件及简化产物布局。
+- 四源 fixture 的核心数组及 battery_index 形状/dtype、公共描述文件及产物布局。
 - 公共 Builder 的单来源完整构建、TensorDataset 消费和拒绝覆盖。
 - 真实 XJTU 配置组的 Hydra 组合回归。
 

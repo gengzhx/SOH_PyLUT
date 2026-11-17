@@ -170,6 +170,9 @@ execution:
 
 决定是否测试。
 
+当前 `configs/train.yaml` 和 SOH 正式配方默认关闭该开关，由基线 workflow
+冻结全部候选后统一评价；上例表示显式启用单次训练后的测试。
+
 启用测试时必须加载主选择 Callback 产生的 best checkpoint，不能静默退回当前内存权重。测试没有结果或最佳 checkpoint 不存在时，调用失败。
 
 ## 5. 组件实例化与 Trainer 构建

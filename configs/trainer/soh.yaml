@@ -1,0 +1,9 @@
+# HUST 正式训练预算；轻量验证通过调用时的 overrides 缩减，不维护另一套配方。
+max_epochs: 200
+limit_train_batches: 1.0
+limit_val_batches: 1.0
+limit_test_batches: 1.0
+num_sanity_val_steps: 0
+enable_progress_bar: false
+enable_model_summary: false
+log_every_n_steps: 1

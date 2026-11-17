@@ -66,7 +66,11 @@ def test_six_model_config_forward_gradients_and_roundtrip(name, count):
     task = build_task(cfg["task"], model=model)
     assert task.automatic_optimization == (name not in ("pinn", "pikan"))
     assert cfg["execution"]["post_fit_test"] is False
-    assert cfg["trainer"]["max_epochs"] == 1
+    assert cfg["trainer"]["max_epochs"] == 200
+    assert cfg["trainer"]["limit_train_batches"] == 1.0
+    assert isinstance(cfg["trainer"]["limit_train_batches"], float)
+    assert cfg["data"]["dataloader"]["train"]["batch_size"] == 512
+    assert cfg["runtime"]["accelerator"] == "gpu"
     assert cfg["data"]["dataset_root"] == "data/processed/hust_battery_v001"
 
 

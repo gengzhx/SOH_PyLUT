@@ -4,4 +4,4 @@ defaults:
   - override /model: soh_cnn
   - _self_
 run:
-  experiment: soh_cnn_smoke
+  experiment: soh_cnn

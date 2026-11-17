@@ -1,0 +1,26 @@
+# @package _global_
+defaults:
+  - /hpo
+  - _self_
+
+hpo:
+  n_trials: 49
+  objective: selection.best_score
+  direction: minimize
+  grid_values: [0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0]
+  sampler:
+    _target_: optuna.samplers.GridSampler
+    seed: 42
+    search_space:
+      task.alpha: ${hpo.grid_values}
+      task.beta: ${hpo.grid_values}
+  search_space:
+    task.alpha:
+      type: categorical
+      choices: ${hpo.grid_values}
+    task.beta:
+      type: categorical
+      choices: ${hpo.grid_values}
+  overrides:
+    - execution.post_fit_test=false
+    - run.seed=42

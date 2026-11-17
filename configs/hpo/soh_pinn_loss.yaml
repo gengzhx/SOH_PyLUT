@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - soh_physics_loss
+  - _self_
+
+hpo:
+  study_name: hust_pinn_loss
+  training_config: training/soh_pinn

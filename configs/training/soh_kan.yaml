@@ -4,4 +4,4 @@ defaults:
   - override /model: soh_kan
   - _self_
 run:
-  experiment: soh_kan_smoke
+  experiment: soh_kan

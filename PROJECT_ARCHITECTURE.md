@@ -8,9 +8,11 @@
 
 公共训练路径已接入 SOH 六模型。SOH 数据构建支持
 按单个来源读取特征 CSV、清洗、转换、整块电池隔离、相邻 pair 持久化和读取；
-产物是三个角色的六字段 NPZ 和两个公共 YAML，不包含轨迹/电池索引表。
-SOH Dataset、六模型、物理 Task、smoke 配方和最佳 checkpoint 综合评价已实现。
-HUST 六模型已完成 CPU 单训练/验证批次功能验证，未开展正式训练或性能实验。
+产物是三个角色的 pair NPZ 和两个公共 YAML；当前新构建版本增加 split 内 battery_index，
+不包含原始电池名映射表。
+SOH Dataset、六模型、物理 Task、正式配方和最佳 checkpoint 综合评价已实现。
+HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损失权重搜索、独立 seed 训练和
+冻结后的逐电池拐点评价；完整正式训练矩阵与性能结论仍需实际计算确认。
 本文其余 SOH 目标架构尚未整体实现，
 未明确列为当前实现的目录、模块和导出格式仍为规划，不代表验证已经通过。
 按实际开发需要逐步创建文件，不预先填充空目录、空组件或占位文档。
@@ -19,8 +21,8 @@ HUST 六模型已完成 CPU 单训练/验证批次功能验证，未开展正式
 | --- | --- | --- |
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
 | 数据构建 | 四源适配器、XJTU/HUST 配置组；四源 fixture 通过，真实 XJTU 读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
-| 训练数据与模型 | SOH pair Dataset、六模型、监督/物理训练、HUST CPU smoke 已验证 | 单独确定正式训练预算和性能实验；压缩表示仍待实现 |
-| 阶段处理 | 基础训练复用 CLI，已有 `workflows/baseline/summarize.py` | 按需求增加包外阶段入口，调用包内能力 |
+| 训练数据与模型 | SOH pair Dataset、六模型、监督/物理训练、正式配方与 CPU 缩减验证 | 执行完整正式矩阵并独立判断效果；压缩表示仍待实现 |
+| 阶段处理 | 已有 `workflows/baseline/{run,summarize}.py`，搜索/独立训练/冻结评价复用公共 runner | 后续压缩等阶段按需增加入口 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
 实现存在不等于所有配置组合均已通过验证，框架支持范围以
@@ -52,10 +54,13 @@ HUST 六模型已完成 CPU 单训练/验证批次功能验证，未开展正式
 归一化后组成 17 维输入；capacity 除以来源额定容量得到比例单位的 SOH。
 保存的 `x1/x2` 为 `[P,17]`、`y1/y2` 为 `[P,1]`，均为 float32；
 `cycle_index1/2` 为 `[P]` 的 int64 原始行序，不代表来源设备的实际循环编号。
-训练 batch 保留六字段并增加 split 内 sample_id；模型返回 `y[B,1]`。
-普通模型训练及全部模型评价使用 x1/y1；物理训练消费同电池完整 pair。
-完整生命周期与逐电池评价仍需额外的轨迹/身份支持；
-当前 NPZ 不保存电池 ID 或轨迹边界。详细协议见 [SOH 数据组件](docs/Component_Description/soh_data.md)。
+训练 batch 保留六核心字段、可选 battery_index，并增加 split 内 sample_id；
+模型返回 `y[B,1]`。
+普通模型训练及全部模型回归评价使用 x1/y1；物理训练消费同电池完整 pair。
+新构建版本增加 split 内 battery_index[P] int64，供评价时合并双端点、
+去重并补齐最后一个循环，不包含跨版本稳定的原始电池名。
+旧版六字段 NPZ 仍可训练，但不能直接用于逐电池拐点评价。
+详细协议见 [SOH 数据组件](docs/Component_Description/soh_data.md)。
 
 四源数据准备不自动意味着执行四数据集与全部模型、压缩因素的笛卡尔积。
 各源清洗规则、训练范围、实验预算和部署目标由对应配置与任务需求明确。
@@ -90,10 +95,15 @@ HUST 六模型已完成 CPU 单训练/验证批次功能验证，未开展正式
     → workflows/paper/ 生成 record/draw/ 图表和 record/note/ 分析
 ```
 
-上述 SOH 构建及六模型训练链已实现，SOH 配方默认仅执行 smoke。
+上述 SOH 构建及六模型训练链已实现，SOH 配方默认为正式预算；
+小规模验证通过同一路径覆盖预算，不另行维护 smoke 配置。
 `run_experiment` 保存各 job 配置；`workflows/baseline/summarize.py` 调用
 `evaluation/baselines.py`，使用原 Task 重算最佳 checkpoint 的样本级指标。
-压缩、后校准、论文导出及模型资产导出仍为目标设计。SOH 六模型的激活、初始化、损失和
+`workflows/baseline/run.py` 在公共 train/HPO 能力之上组织完整基线实验，
+搜索清单由 `configs/experiment/soh_loss_search.yaml` 显式声明两个 HPO job，
+workflow 在搜索结束后传递最优系数并展开最终 seed 训练，不修改公共 runner，
+再通过 `evaluation/comparison.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
+压缩、后校准、论文归档及模型资产导出仍为目标设计。SOH 六模型的激活、初始化、损失和
 优化语义已独立对齐，组件及验证边界见 [SOH 六模型](docs/Component_Description/soh_models.md)。
 
 ## 4. 项目根目录
@@ -146,7 +156,7 @@ src/soh_pylut/
 │   ├── schema.py                   # 已实现：特征顺序与内存数据结构
 │   ├── processing.py               # 四种来源共用的 PIKAN 清洗与转换
 │   ├── splits.py                   # 按 battery_id 分角色并归类电池轨迹
-│   └── storage.py                  # 六字段 split NPZ 写入与读回
+│   └── storage.py                  # pair 六核心字段及 battery_index 的 NPZ 写入与读回
 ├── data/
 │   ├── datamodule.py               # 通用 DataModule
 │   ├── datasets.py                 # 已实现：SOH 相邻 pair；单循环/轨迹视图按需扩展
@@ -182,7 +192,9 @@ src/soh_pylut/
 │   ├── cost.py
 │   └── artifacts.py                # 压缩资产的保存与读取
 ├── evaluation/
-│   ├── baselines.py                # 已实现：最佳权重评价、实验综合指标汇总
+│   ├── baselines.py                # 已实现：最佳权重评价、双端点轨迹收集
+│   ├── comparison.py               # 已实现：逐电池/seed 评价与基线导出
+│   ├── knee.py                     # 已接入：连续铰链拟合的百分比拐点误差
 │   ├── regression.py
 │   ├── dynamics.py
 │   ├── statistics.py
@@ -230,7 +242,7 @@ workflows/
 │   ├── build.py                    # 组织四源构建，调用统一构建入口
 │   └── summarize.py                # 清洗和数据质量汇总
 ├── baseline/
-│   ├── run.py                      # 组织基础训练与搜索
+│   ├── run.py                      # 已实现：搜索、独立 seed 训练、冻结与统一评价
 │   └── summarize.py
 ├── compression/
 │   ├── prune.py
@@ -284,11 +296,11 @@ workflows/
 | `data/` | 已有 `soh_hust_pairs.yaml`；其他来源、权限视图和后校准方案按需求扩展 |
 | `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 的结构与 I/O 适配 |
 | `task/` | 已有 SOH common/regression/physics 配置；后校准策略仍为目标 |
-| `training/` | 已有六个 `soh_<model>.yaml`，继承 SOH 基础配方，默认仅 smoke；微调与后校准配方仍为目标 |
-| `hpo/` | PINN/PIKAN 的搜索空间、顺序、选择规则和预算 |
+| `training/` | 已有六个 `soh_<model>.yaml`，继承正式 SOH 基础配方；微调与后校准配方仍为目标 |
+| `hpo/` | 已有 PINN/PIKAN 的 49 组损失权重网格，按验证 MSE 选参 |
 | `compression/` | `structured_pruning.yaml`、`float_lut.yaml`、`quantized_lut.yaml` 等阶段转换方案 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
-| `experiment/` | 已有 `soh_baseline_smoke.yaml` 六模型清单；正式对比、搜索、消融和多 seed 仍待明确 |
+| `experiment/` | `soh_baseline.yaml` 声明六模型清单及 workflow 参数，`soh_loss_search.yaml` 显式声明两个 HPO job；完整流程由 `workflows/baseline/run.py` 消费 |
 | `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |
 | `runtime/`、`tracking/` | 运行资源、设备精度和记录方式 |
 
@@ -331,14 +343,16 @@ data/
 `source.root` 才是实际输入目录。以上 `processed/` 是当前 SOH Adapter 的输出格式，
 不改变其他 Adapter 的存储格式。
 `dataset.yaml`、`statistics.yaml` 继续由公共 Builder 管理，
-SOH Adapter 仅写入三个 split NPZ；没有单独的 schema、来源、清洗、归一化参数或索引文件。
+SOH Adapter 仅写入三个 split NPZ；没有单独的 schema、来源、清洗、归一化参数或索引文件，
+split 内电池轨迹编号直接位于 NPZ 的 battery_index 字段。
 公共构建行为见 [data_build 模块文档](docs/Module_Description/data_build.md)。
 
 - `raw/` 是本项目接收的外部输入，可以是特征 CSV，不自动表示原始测试波形；保留来源文件，不原位清洗。
 - 训练、微调和后校准以 `data/processed/<version>/` 为数据版本输入，具体消费组件仍需接入；
   `interim/` 的特征 CSV 是构建输入，不替代固定划分后的版本，论文表格也不是训练依据。
-- pair 数组保存两个端点的原始行序；来源限定的 battery_id 和特征顺序仅在构建源码/内存中定义，
-  没有作为身份或 schema 字段落盘。仅凭 NPZ 不能直接开展逐电池或完整轨迹评价。
+- pair 数组保存两个端点的原始行序及新版本的 split 内 battery_index；
+  来源限定的 battery_id 和特征顺序仍仅在构建源码/内存中定义，不保存原始电池名映射。
+  含 battery_index 的 NPZ 可以开展角色内逐电池完整轨迹评价，不能据此建立跨角色身份关联。
 - 四源共享基于 PIKAN 的清洗与转换；3σ 只判定健康特征和 capacity，不判定 cycle index。
   来源类确定来源类型和容量基准，TJU 另按 CSV 父目录区分子集；每次构建只调用所选来源类。
 - 同一 CSV 内构造清洗后相邻 pair，不跨轨迹拼接；原始行序间隔可由两个 cycle_index 相减得到。

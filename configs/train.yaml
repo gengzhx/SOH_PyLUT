@@ -2,10 +2,10 @@ defaults:
   - data: soh_hust_pairs
   - model: soh_mlp
   - task: soh_regression
-  - trainer: soh_smoke
+  - trainer: soh
   - callbacks:
       - soh_checkpoint
-  - runtime: cpu
+  - runtime: gpu
   - tracking: "off"
   - _self_
 
@@ -17,4 +17,4 @@ run:
   ckpt_path: null
 
 execution:
-  post_fit_test: true
+  post_fit_test: false
