@@ -71,6 +71,7 @@ def evaluate_calibration_assets(
             identity["split"] = split
             calibration = manifest.get("provenance", {}).get("calibration", {}) if member["method"] != "none" else {}
             views = calibration.get("views", {})
+            anchor = calibration.get("physical_anchor", {})
             per_battery = summarize_trajectories_by_battery(trajectories)
             eligible = [row["knee_error_percent"] for row in per_battery if row["knee_error_percent"] is not None]
             prediction_path = destination / "predictions" / f"{member['id']}.csv"
@@ -92,6 +93,9 @@ def evaluate_calibration_assets(
                 "train_data_battery_count": len(views.get("train", {}).get("data_battery_indices", [])),
                 "train_physics_battery_count": len(views.get("train", {}).get("physics_battery_indices", [])),
                 "val_unique_label_count": views.get("val", {}).get("unique_label_count", 0),
+                "anchor_soh": anchor.get("target_soh"), "anchor_weight": anchor.get("weight"),
+                "train_anchor_count": views.get("train", {}).get("physical_anchor", {}).get("count", 0),
+                "val_anchor_count": views.get("val", {}).get("physical_anchor", {}).get("count", 0),
                 "optimizer_updates": calibration.get("optimizer_updates", 0),
                 "completed_epochs": calibration.get("completed_epochs", 0),
                 "training_wall_seconds": calibration.get("training_wall_seconds", 0.0),
@@ -124,7 +128,8 @@ def evaluate_calibration_assets(
         summaries = aggregate_seed_metrics(runs, group_key="group")
         descriptors = {
             row["group"]: {
-                key: row[key] for key in IDENTITY_FIELDS if key not in ("id", "group", "seed")
+                key: row[key] for key in (*IDENTITY_FIELDS, "anchor_soh", "anchor_weight")
+                if key not in ("id", "group", "seed")
             }
             for row in runs
         }

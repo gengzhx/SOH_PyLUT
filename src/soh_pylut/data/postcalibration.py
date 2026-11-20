@@ -22,7 +22,8 @@ class CalibrationBatches(Dataset):
     """
 
     def __init__(self, pools, batch_size: int, *, training: bool, seed: int, reference: bool = False):
-        self.pools = pools
+        self.anchors = pools.get("anchor")
+        self.pools = {key: pool for key, pool in pools.items() if key != "anchor"}
         self.batch_size = batch_size
         self.training = training
         self.seed = seed
@@ -62,6 +63,9 @@ class CalibrationBatches(Dataset):
                 if not len(indices):
                     continue
             batches[name] = {key: value[indices] for key, value in self.pools[name].items()}
+        # 训练每步施加同一组全池锚点；验证只计算一次，不让长轨迹获得更多锚点权重。
+        if self.anchors is not None and (self.training or step == 0):
+            batches["anchor"] = self.anchors
         return batches
 
 

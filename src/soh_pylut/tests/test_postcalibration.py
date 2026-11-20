@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import csv
+from functools import partial
 import importlib.util
 from pathlib import Path
 import shutil
@@ -17,7 +18,9 @@ from soh_pylut.compression.domains import trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut
 from soh_pylut.compression.quantization import quantize_lut
 from soh_pylut.data.postcalibration import CalibrationBatches, CalibrationStepSampler
-from soh_pylut.data.views import label_masks, read_calibration_view, select_training_batteries
+from soh_pylut.data.views import (
+    build_physics_anchor_view, label_masks, read_calibration_view, select_training_batteries,
+)
 from soh_pylut.data_build.storage import read_soh_split
 from soh_pylut.evaluation.trajectory import compute_regression_metrics
 from soh_pylut.modeling.compact_pikan import CompactKAN
@@ -28,7 +31,9 @@ from soh_pylut.runners.compress import run_compress
 from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.tasks.losses import physics_pair_loss
-from soh_pylut.tasks.postcalibration_task import calibration_data_loss, calibration_physics_loss
+from soh_pylut.tasks.postcalibration_task import (
+    calibration_anchor_loss, calibration_data_loss, calibration_physics_loss,
+)
 from soh_pylut.tasks.postcalibration_task import SOHPostCalibrationTask
 from soh_pylut.tasks.schedulers import build_postcalibration_lr
 from soh_pylut.utils.config import compose_config, to_plain_dict
@@ -113,7 +118,10 @@ def training_cfg(repository, kind="b4", method="data_physics", fraction=1.0):
             "runtime=cpu", "trainer.max_epochs=2", "trainer.limit_train_batches=2",
             "trainer.limit_val_batches=1.0", "runtime.dataloader.num_workers=0",
             "data.dataloader.train.batch_size=16", "data.dataloader.val.batch_size=13",
-        ] + (["task.beta=0", "task.profile=recovery", "task.monitor=val_objective"] if method == "physics_only" else []),
+        ] + (
+            ["task.beta=0", "task.profile=recovery", "task.monitor=val_objective"]
+            if method in ("physics_only", "physics_anchor") else []
+        ),
     ))
 
 
@@ -161,7 +169,8 @@ def test_supervised_view_hides_unauthorized_targets_and_physics_has_no_y(reposit
         assert torch.count_nonzero(pools["data"][f"y{end}"][~pools["data"][f"mask{end}"]]) == 0
 
 
-def test_pure_physics_training_never_indexes_any_label_or_opens_test(repository, monkeypatch):
+@pytest.mark.parametrize("method", ["physics_only", "physics_anchor"])
+def test_zero_label_physics_training_never_indexes_any_label_or_opens_test(repository, monkeypatch, method):
     context, dataset, _ = repository
     with np.load(dataset / "train/train.npz") as archive:
         archive_type = type(archive)
@@ -173,7 +182,7 @@ def test_pure_physics_training_never_indexes_any_label_or_opens_test(repository,
         return original(archive, key)
 
     monkeypatch.setattr(archive_type, "__getitem__", fenced)
-    cfg = training_cfg(repository, method="physics_only", fraction=0.0)
+    cfg = training_cfg(repository, method=method, fraction=0.0)
     cfg["data"]["train_battery_indices"] = [2]
     result = run_train(cfg, context=context)
     views = read_yaml(Path(result["run_dir"]) / "data_views/views.yaml")
@@ -184,7 +193,11 @@ def test_pure_physics_training_never_indexes_any_label_or_opens_test(repository,
     assert result["selection"]["monitor"] == "val_objective"
     checkpoint = torch.load(result["last_checkpoint"], weights_only=True)
     assert len(checkpoint["optimizer_states"]) == 1
-    assert checkpoint["calibration_objective"]["method"] == "physics_only"
+    assert checkpoint["calibration_objective"]["method"] == method
+    if method == "physics_anchor":
+        assert views["train"]["physical_anchor"]["battery_indices"] == [2]
+        assert views["val"]["physical_anchor"]["battery_indices"] == [0, 1]
+        assert checkpoint["calibration_objective"]["anchor_soh"] == 1.0
 
 
 def test_pruning_reference_loss_matches_original_pair_loss(repository):
@@ -323,10 +336,11 @@ def test_all_bitwidths_and_methods_deliver_full_metrics_and_paired_comparisons(r
     assert before == {key: file_hashe(path) for key, path in assets.items()}
 
 
-def test_zero_label_stage_opens_targets_only_after_all_assets_are_frozen(repository, monkeypatch):
+@pytest.mark.parametrize("method", ["physics_only", "physics_anchor"])
+def test_zero_label_stage_opens_targets_only_after_all_assets_are_frozen(repository, monkeypatch, method):
     context, dataset, _ = repository
     cfg = stage_cfg(repository)
-    cfg["calibration"]["methods"] = ["none", "physics_only"]
+    cfg["calibration"]["methods"] = ["none", method]
     cfg["calibration"]["label_fractions"] = [0.0]
     with np.load(dataset / "train/train.npz") as archive:
         archive_type = type(archive)
@@ -696,10 +710,11 @@ def test_explicit_indices_do_not_expand_duplicate_selection_seeds_and_named_reci
     assert named["calibration"]["physics_scope"] == "selected"
 
 
+@pytest.mark.parametrize("method,fraction", [("data_physics", 1.0), ("physics_anchor", 0.0)])
 @pytest.mark.parametrize("change", [{"train_battery_indices": [0]}, {"physics_scope": "all_train"}])
-def test_resume_rejects_changed_training_batteries_or_physics_scope(repository, change):
+def test_resume_rejects_changed_training_batteries_or_physics_scope(repository, change, method, fraction):
     context, _, _ = repository
-    cfg = training_cfg(repository)
+    cfg = training_cfg(repository, method=method, fraction=fraction)
     cfg["data"]["train_battery_indices"] = [2]
     cfg["trainer"]["max_epochs"] = 1
     result = run_train(cfg, context=context)
@@ -710,11 +725,12 @@ def test_resume_rejects_changed_training_batteries_or_physics_scope(repository, 
         run_train(cfg, context=context)
 
 
-def test_few_battery_cascade_keeps_each_calibrated_parents_selection(repository):
+@pytest.mark.parametrize("method,fraction", [("data_physics", 1.0), ("physics_anchor", 0.0)])
+def test_few_battery_cascade_keeps_each_calibrated_parents_selection(repository, method, fraction):
     context, _, _ = repository
     cfg = stage_cfg(repository, ("compact",))
     cfg["calibration"].update({
-        "methods": ["none", "data_physics"], "label_fractions": [1.0],
+        "methods": ["none", method], "label_fractions": [fraction],
         "train_battery_counts": [1, 2],
     })
     cfg["cascade"].update({
@@ -735,9 +751,17 @@ def test_few_battery_cascade_keeps_each_calibrated_parents_selection(repository)
         assert len(descendants) == 1
         assert descendants[0]["train_battery_indices"] == parent["train_battery_indices"]
         assert descendants[0]["train_battery_count"] == parent["train_battery_count"]
+        if method == "physics_anchor":
+            for member in (parent, descendants[0]):
+                _, manifest = load_model_asset(member["manifest"])
+                views = manifest["provenance"]["calibration"]["views"]
+                assert views["train"]["physical_anchor"]["battery_indices"] == parent["train_battery_indices"]
+                assert views["val"]["physical_anchor"]["battery_indices"] == [0, 1]
+                assert views["train"]["unique_label_count"] == views["val"]["unique_label_count"] == 0
 
 
-def test_prepare_views_entry_uses_same_battery_selection_and_full_val(repository, monkeypatch):
+@pytest.mark.parametrize("method,fraction", [("data_physics", 0.1), ("physics_anchor", 0.0)])
+def test_prepare_views_entry_uses_same_battery_selection_and_full_val(repository, monkeypatch, method, fraction):
     context, _, _ = repository
     spec = importlib.util.spec_from_file_location("prepare_calibration_views", ROOT / "workflows/postcalibration/prepare_views.py")
     module = importlib.util.module_from_spec(spec)
@@ -745,12 +769,203 @@ def test_prepare_views_entry_uses_same_battery_selection_and_full_val(repository
     monkeypatch.chdir(context.root)
     monkeypatch.setattr("sys.argv", [
         "prepare_views.py", "--output", "runs/prepared",
-        "data.train_battery_indices=[2]", "data.label_unit=cycle", "data.label_fraction=0.1",
+        "data.train_battery_indices=[2]", "data.label_unit=cycle",
+        f"task.method={method}", f"data.label_fraction={fraction}",
     ])
     module.main()
     views = read_yaml(context.root / "runs/prepared/views.yaml")
     assert views["train"]["battery_selection"]["selected_battery_indices"] == [2]
-    assert views["train"]["unique_label_count"] == 4
+    assert views["train"]["unique_label_count"] == (0 if method == "physics_anchor" else 4)
     assert views["train"]["physics_battery_indices"] == [2]
-    assert views["val"]["data_battery_indices"] == [0, 1]
-    assert views["val"]["unique_label_count"] == 64
+    assert views["val"]["data_battery_indices"] == ([] if method == "physics_anchor" else [0, 1])
+    assert views["val"]["unique_label_count"] == (0 if method == "physics_anchor" else 64)
+    if method == "physics_anchor":
+        assert views["train"]["physical_anchor"]["battery_indices"] == [2]
+        assert views["val"]["physical_anchor"]["battery_indices"] == [0, 1]
+
+
+def test_anchor_selection_matches_reference_earliest_current_endpoint_and_battery_mean():
+    physics = {
+        "x1": torch.tensor([[8.0], [7.0], [2.0], [3.0], [6.0], [9.0]]),
+        "battery_index": torch.tensor([1, 0, 1, 0, 1, 1]),
+        "cycle_index1": torch.tensor([8, 7, 2, 3, 6, 2]),
+    }
+    anchors, receipt = build_physics_anchor_view(physics)
+    assert anchors["x1"].flatten().tolist() == [3.0, 2.0]
+    assert receipt["battery_indices"] == [0, 1]
+    assert receipt["cycle_indices"] == [3, 2]
+    assert receipt["count"] == 2
+    # 第一块两行、第二块四行，锚点仍每块一次，而不是按轨迹长度加权。
+    solution = torch.nn.Linear(1, 1, bias=False)
+    with torch.no_grad():
+        solution.weight.fill_(2.0)
+    loss = calibration_anchor_loss(solution, anchors)
+    torch.testing.assert_close(loss, torch.tensor(((6 - 1) ** 2 + (4 - 1) ** 2) / 2))
+    loss.backward()
+    torch.testing.assert_close(solution.weight.grad, torch.tensor([[21.0]]))
+
+
+@pytest.mark.parametrize("scope,expected", [("selected", [2]), ("all_train", [0, 1, 2])])
+def test_anchor_inputs_follow_physics_scope_and_val_is_independent(repository, scope, expected):
+    _, dataset, _ = repository
+    options = {
+        "method": "physics_anchor", "label_unit": "battery", "label_fraction": 0.0,
+        "view_seed": 0, "train_battery_indices": [2], "physics_scope": scope,
+    }
+    pools, manifest = read_calibration_view(dataset, "train", **options)
+    assert set(pools) == {"physics", "anchor"}
+    assert manifest["physical_anchor"]["battery_indices"] == expected
+    assert manifest["physical_anchor"]["cycle_indices"] == [0] * len(expected)
+    assert manifest["physical_anchor"]["count"] == len(expected)
+    assert manifest["unique_label_count"] == manifest["source_target_arrays_read"] == 0
+    assert all(not key.startswith("y") for pool in pools.values() for key in pool)
+    _, val = read_calibration_view(dataset, "val", **{**options, "label_fraction": None})
+    assert val["physical_anchor"]["battery_indices"] == [0, 1]
+    assert val["source_target_arrays_read"] == 0
+
+
+def test_anchor_batches_are_fixed_each_training_step_and_once_per_validation(repository):
+    _, dataset, _ = repository
+    pools, _ = read_calibration_view(
+        dataset, "train", method="physics_anchor", label_unit="battery",
+        label_fraction=0.0, view_seed=0,
+    )
+    train = CalibrationBatches(pools, 16, training=True, seed=0)
+    assert len(train) == 6  # 锚点不是新的取样池，不改变 PDE 优化步数。
+    for epoch in (0, 1):
+        train.set_epoch(epoch)
+        for index in range(len(train)):
+            torch.testing.assert_close(train[index]["anchor"]["x1"], pools["anchor"]["x1"])
+    for batch_size in (1, 13, 200):
+        validation = CalibrationBatches(pools, batch_size, training=False, seed=0)
+        assert sum("anchor" in validation[index] for index in range(len(validation))) == 1
+        assert len(validation[0]["anchor"]["x1"]) == 3
+
+
+@pytest.mark.parametrize("kind", ["compact", "b4", "b8", "b16"])
+def test_anchor_objective_and_gradients_match_reference_sum(repository, kind):
+    _, dataset, assets = repository
+    model, _ = load_model_asset(assets[kind])
+    model.eval()
+    pools, _ = read_calibration_view(
+        dataset, "train", method="physics_anchor", label_unit="battery",
+        label_fraction=0.0, view_seed=0,
+    )
+    batch = CalibrationBatches(pools, 8, training=True, seed=1)[0]
+    task = SOHPostCalibrationTask(
+        model, method="physics_anchor", optimizer=partial(torch.optim.Adam, lr=0.01),
+    )
+    total, terms, _ = task._loss(batch)
+    expected_anchor = (model.solution_u(pools["anchor"]["x1"]) - 1.0).square().mean()
+    expected_physics = calibration_physics_loss(
+        model.solution_u, model.dynamical_F, batch["physics"],
+    )
+    torch.testing.assert_close(total, expected_physics + expected_anchor)
+    torch.testing.assert_close(terms["anchor"], expected_anchor)
+    total.backward()
+    assert any(parameter.grad is not None and bool(torch.count_nonzero(parameter.grad))
+               for parameter in model.solution_u.parameters())
+    assert all(parameter.grad is None for parameter in model.dynamical_F.parameters())
+    # 纯 Physics-only 不能因功能添加而暗中引入锚点。
+    pure = SOHPostCalibrationTask(
+        model, method="physics_only", optimizer=partial(torch.optim.Adam, lr=0.01),
+    )
+    pure_loss, pure_terms, _ = pure._loss({"physics": batch["physics"]})
+    torch.testing.assert_close(pure_loss, expected_physics)
+    assert "anchor" not in pure_terms
+
+
+@pytest.mark.parametrize("batch_size", [1, 13, 200])
+def test_anchor_validation_objective_is_global_physics_plus_battery_mean(repository, batch_size):
+    context, dataset, assets = repository
+    cfg = training_cfg(repository, method="physics_anchor", fraction=0.0)
+    cfg["data"]["dataloader"]["val"]["batch_size"] = batch_size
+    cfg["trainer"].update({"max_epochs": 1, "limit_train_batches": 1})
+    cfg["task"].update({"anchor_soh": 0.98, "anchor_weight": 0.25, "lr_schedule": None})
+    cfg["task"]["optimizer"]["lr"] = 0.0
+    result = run_train(cfg, context=context)
+    model, _ = load_model_asset(assets["b4"])
+    pools, _ = read_calibration_view(
+        dataset, "val", method="physics_anchor", label_unit="battery",
+        label_fraction=None, view_seed=0,
+    )
+    pde = calibration_physics_loss(model.solution_u, model.dynamical_F, pools["physics"], create_graph=False)
+    anchor = calibration_anchor_loss(model.solution_u, pools["anchor"], target_soh=0.98)
+    assert result["selection"]["best_score"] == pytest.approx(float((pde + 0.25 * anchor).detach()), rel=1e-6)
+    assert result["metrics"]["fit"]["val_anchor_loss"] == pytest.approx(float(anchor.detach()), rel=1e-6)
+    assert "train/anchor_loss" in result["metrics"]["fit"]
+
+
+def test_anchor_stage_exports_prior_and_full_metrics_without_expanding_default_matrix(repository):
+    context, _, _ = repository
+    cfg = stage_cfg(repository, ("compact", "b4", "b8", "b16"))
+    assert "physics_anchor" not in cfg["calibration"]["methods"]
+    cfg["calibration"].update({
+        "methods": ["none", "physics_only", "physics_anchor"],
+        "label_fractions": [0.0], "train_battery_indices": [2],
+    })
+    assert postcalibrate.validate_postcalibration_config(cfg, context)["training_jobs_upper_bound"] == 8
+    result = postcalibrate.run_postcalibration(cfg, context=context)
+    assert len(result["members"]) == 12
+    for member in result["members"]:
+        if member["method"] == "physics_anchor":
+            _, manifest = load_model_asset(member["manifest"])
+            prior = manifest["provenance"]["calibration"]["physical_anchor"]
+            assert prior["target_soh"] == prior["weight"] == 1.0
+            assert prior["target_source"] == "configured_soh_prior_not_measured_labels"
+    for split in ("val", "test"):
+        for row in result["evaluation"][split]["runs"]:
+            assert row["count"] == 62 and row["knee_eligible_count"] == 2
+            if row["method"] == "physics_anchor":
+                assert row["train_anchor_count"] == 1
+                assert row["val_anchor_count"] == 2
+                assert row["anchor_soh"] == row["anchor_weight"] == 1.0
+                assert row["train_unique_label_count"] == row["val_unique_label_count"] == 0
+            else:
+                assert row["anchor_soh"] is None and row["train_anchor_count"] == 0
+        anchored_groups = [row for row in result["evaluation"][split]["groups"] if row["method"] == "physics_anchor"]
+        assert all(row["anchor_soh"] == row["anchor_weight"] == 1.0 for row in anchored_groups)
+    named = to_plain_dict(compose_config(context.root / "configs", config_name="postcalibration/soh_physics_anchor"))
+    assert named["calibration"]["methods"] == ["none", "physics_only", "physics_anchor"]
+    assert named["calibration"]["label_fractions"] == [0.0]
+
+
+@pytest.mark.parametrize("change", [{"anchor_soh": 0.95}, {"anchor_weight": 0.5}])
+def test_anchor_checkpoint_resumes_and_rejects_changed_prior(repository, change):
+    context, _, _ = repository
+    cfg = training_cfg(repository, method="physics_anchor", fraction=0.0)
+    cfg["trainer"]["max_epochs"] = 1
+    cfg["data"]["train_battery_indices"] = [2]
+    result = run_train(cfg, context=context)
+    initial = torch.load(result["last_checkpoint"], map_location="cpu", weights_only=True)
+    assert initial["global_step"] == 2
+    cfg["run"]["ckpt_path"] = str(Path(result["last_checkpoint"]).relative_to(context.root))
+    cfg["trainer"]["max_epochs"] = 2
+    resumed = run_train(cfg, context=context)
+    state = torch.load(resumed["last_checkpoint"], map_location="cpu", weights_only=True)
+    # Lightning 在恢复后的终止保存可能已推进 epoch 游标；用完成计数和更新数核对续训。
+    assert state["loops"]["fit_loop"]["epoch_progress"]["total"]["completed"] == 2
+    assert state["global_step"] == initial["global_step"] + 2
+    assert len(state["optimizer_states"]) == 1
+    assert state["lr_schedulers"][0]["last_epoch"] == initial["lr_schedulers"][0]["last_epoch"] + 1
+    assert all(moment["step"] == 4 for moment in state["optimizer_states"][0]["state"].values())
+    assert state["calibration_views"]["train"]["physical_anchor"]["battery_indices"] == [2]
+    assert state["calibration_objective"]["anchor_soh"] == 1.0
+    cfg["task"].update(change)
+    cfg["trainer"]["max_epochs"] = 3
+    with pytest.raises(ValueError, match="objective differs"):
+        run_train(cfg, context=context)
+
+
+def test_anchor_rejects_observed_labels_and_monotonic_supervision(repository):
+    _, dataset, assets = repository
+    with pytest.raises(ValueError, match="physics_anchor requires label_fraction=0"):
+        read_calibration_view(
+            dataset, "train", method="physics_anchor", label_unit="battery",
+            label_fraction=0.1, view_seed=0,
+        )
+    model, _ = load_model_asset(assets["b4"])
+    with pytest.raises(ValueError, match="monotonic"):
+        SOHPostCalibrationTask(
+            model, method="physics_anchor", optimizer=partial(torch.optim.Adam, lr=0.01), beta=1.0,
+        )

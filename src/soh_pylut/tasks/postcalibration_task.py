@@ -50,6 +50,11 @@ def calibration_physics_loss(solution, dynamics, batch, *, create_graph=True):
     )
 
 
+def calibration_anchor_loss(solution, anchors, *, target_soh: float = 1.0):
+    """每块电池一个固定早期输入，对 SOH 先验计算等权 MSE，不消费测量标签。"""
+    return (solution(anchors["x1"]) - target_soh).square().mean()
+
+
 class SOHPostCalibrationTask(LightningModule):
     """单优化器后校准；物理方法的验证也求输入导数，需 inference_mode=false。
 
@@ -62,6 +67,7 @@ class SOHPostCalibrationTask(LightningModule):
         alpha: float = 0.001, beta: float = 0.0, profile: str = "recovery",
         monitor: str = "val_objective", gradient_clip_norm: float | None = 100.0,
         lr_schedule: Mapping[str, Any] | None = None,
+        anchor_soh: float = 1.0, anchor_weight: float = 1.0,
     ):
         super().__init__()
         solution = model.solution_u
@@ -69,17 +75,18 @@ class SOHPostCalibrationTask(LightningModule):
             isinstance(solution, LUTKAN) and solution.bitwidth in (4, 8, 16)
         ):
             raise ValueError("postcalibration trains compact models or B4/B8/B16 LUTs, not Float tables")
-        if method not in ("data_only", "data_physics", "physics_only"):
+        if method not in ("data_only", "data_physics", "physics_only", "physics_anchor"):
             raise ValueError(f"unsupported training method: {method}")
         if profile not in ("recovery", "pruning_reference"):
             raise ValueError(f"unknown calibration profile: {profile}")
         if profile == "pruning_reference" and not isinstance(solution, CompactKAN):
             raise ValueError("pruning_reference requires a compact model")
-        if method == "physics_only" and beta:
-            raise ValueError("label-guided monotonic loss is not authorized for physics_only")
+        if method in ("physics_only", "physics_anchor") and beta:
+            raise ValueError("label-guided monotonic loss is not authorized for zero-label methods")
         self.model = model
         self.method, self.profile, self.monitor = method, profile, monitor
         self.alpha, self.beta = alpha, beta
+        self.anchor_soh, self.anchor_weight = anchor_soh, anchor_weight
         self.gradient_clip_norm = gradient_clip_norm
         self._optimizer_factory, self._lr_schedule = optimizer, lr_schedule
         self.model.dynamical_F.requires_grad_(False)
@@ -113,13 +120,20 @@ class SOHPostCalibrationTask(LightningModule):
             physics = calibration_physics_loss(
                 self.model.solution_u, self.model.dynamical_F, batch["physics"],
             )
-        if self.method == "physics_only":
+        terms = {"data": data, "physics": physics, "monotonic": monotonic}
+        if self.method == "physics_anchor":
+            anchor = calibration_anchor_loss(
+                self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
+            )
+            terms["anchor"] = anchor
+            total = physics + self.anchor_weight * anchor
+        elif self.method == "physics_only":
             total = physics
         elif self.method == "data_only":
             total = data
         else:
             total = data + self.alpha * physics + self.beta * monotonic
-        return total, {"data": data, "physics": physics, "monotonic": monotonic}, current
+        return total, terms, current
 
     def training_step(self, batch, batch_idx):
         optimizer = self.optimizers()
@@ -145,6 +159,8 @@ class SOHPostCalibrationTask(LightningModule):
         self._validation = {
             name: [0.0, 0] for name in ("endpoint1", "endpoint2", "physics")
         }
+        if self.method == "physics_anchor":
+            self._validation["anchor"] = [0.0, 0]
 
     def validation_step(self, batch, batch_idx):
         # 独立池可能长度不同，不能按共同 batch 数平均两个不同分母的目标。
@@ -160,6 +176,13 @@ class SOHPostCalibrationTask(LightningModule):
             size = len(batch["physics"]["x1"])
             self._validation["physics"][0] += loss.detach() * size
             self._validation["physics"][1] += size
+        if self.method == "physics_anchor" and "anchor" in batch:
+            loss = calibration_anchor_loss(
+                self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
+            )
+            size = len(batch["anchor"]["x1"])
+            self._validation["anchor"][0] += loss.detach() * size
+            self._validation["anchor"][1] += size
 
     def on_validation_epoch_end(self):
         values = {}
@@ -176,7 +199,8 @@ class SOHPostCalibrationTask(LightningModule):
         if self.monitor == "val/y/mse" and "endpoint1" not in values:
             raise ValueError("the selected validation view has no authorized x1 labels")
         objective = (
-            values["physics"] if self.method == "physics_only"
+            values["physics"] + self.anchor_weight * values["anchor"] if self.method == "physics_anchor"
+            else values["physics"] if self.method == "physics_only"
             else values["data"] if self.method == "data_only"
             else values["data"] + self.alpha * values["physics"]
         )
@@ -196,21 +220,23 @@ class SOHPostCalibrationTask(LightningModule):
         if self._lr_schedule is not None:
             self.lr_schedulers().step()
 
-    def on_save_checkpoint(self, checkpoint):
-        checkpoint["calibration_source_sha256"] = getattr(self.model, "_source_asset_sha256", None)
-        checkpoint["calibration_views"] = self.trainer.datamodule.manifests
-        checkpoint["calibration_objective"] = {
+    def _objective_definition(self):
+        objective = {
             "method": self.method, "profile": self.profile, "alpha": self.alpha,
             "beta": self.beta, "monitor": self.monitor,
         }
+        if self.method == "physics_anchor":
+            objective.update({"anchor_soh": self.anchor_soh, "anchor_weight": self.anchor_weight})
+        return objective
+
+    def on_save_checkpoint(self, checkpoint):
+        checkpoint["calibration_source_sha256"] = getattr(self.model, "_source_asset_sha256", None)
+        checkpoint["calibration_views"] = self.trainer.datamodule.manifests
+        checkpoint["calibration_objective"] = self._objective_definition()
 
     def on_load_checkpoint(self, checkpoint):
         if checkpoint["calibration_source_sha256"] != getattr(self.model, "_source_asset_sha256", None):
             raise ValueError("checkpoint source asset differs from the requested calibration")
         self._restored_views = checkpoint["calibration_views"]
-        expected = {
-            "method": self.method, "profile": self.profile, "alpha": self.alpha,
-            "beta": self.beta, "monitor": self.monitor,
-        }
-        if checkpoint["calibration_objective"] != expected:
+        if checkpoint["calibration_objective"] != self._objective_definition():
             raise ValueError("checkpoint calibration objective differs from the requested task")

@@ -15,7 +15,9 @@ from soh_pylut.utils.io import file_hashe
 
 
 INPUT_FIELDS = ("x1", "x2", "cycle_index1", "cycle_index2", "battery_index")
-METHODS = ("none", "data_only", "data_physics", "physics_only")
+METHODS = ("none", "data_only", "data_physics", "physics_only", "physics_anchor")
+UNLABELED_METHODS = ("physics_only", "physics_anchor")
+ANCHOR_POLICY = "earliest_current_endpoint_per_physics_battery_per_role"
 
 
 def select_training_batteries(
@@ -101,6 +103,32 @@ def label_masks(
     return first, second, manifest
 
 
+def build_physics_anchor_view(
+    physics: dict[str, Tensor],
+) -> tuple[dict[str, Tensor], dict[str, Any]]:
+    """从完整无标签物理池取每块电池最早的 x1，返回固定输入及来源摘要。
+
+    按 battery_index 排序；同一电池最早坐标并列时保留源池首个 pair。
+    只使用输入、身份和循环坐标，不读取 SOH 标签或依据预测选锚点。
+    """
+    batteries = physics["battery_index"].cpu().numpy()
+    cycles = physics["cycle_index1"].cpu().numpy()
+    order = np.lexsort((np.arange(len(batteries)), cycles, batteries))
+    _, first = np.unique(batteries[order], return_index=True)
+    indices = torch.from_numpy(order[first])
+    anchors = {
+        key: physics[key][indices] for key in ("x1", "battery_index", "cycle_index1")
+    }
+    return anchors, {
+        "policy": ANCHOR_POLICY,
+        "count": len(indices),
+        "battery_indices": anchors["battery_index"].tolist(),
+        "cycle_indices": anchors["cycle_index1"].tolist(),
+        "input_sha256": hashlib.sha256(anchors["x1"].contiguous().numpy().tobytes()).hexdigest(),
+        "target_source": "configured_soh_prior_not_measured_labels",
+    }
+
+
 def read_calibration_view(
     root: Path, role: str, *, method: str, label_unit: str,
     label_fraction: float | None, view_seed: int,
@@ -116,11 +144,12 @@ def read_calibration_view(
         raise ValueError("calibration views only authorize train/val")
     if method not in METHODS[1:]:
         raise ValueError(f"unknown training method: {method}")
+    unlabeled = method in UNLABELED_METHODS
     if label_fraction is None:
-        label_fraction = 0.0 if method == "physics_only" else 1.0
-    if method == "physics_only" and label_fraction != 0:
-        raise ValueError("physics_only requires label_fraction=0")
-    if method != "physics_only" and label_fraction <= 0:
+        label_fraction = 0.0 if unlabeled else 1.0
+    if unlabeled and label_fraction != 0:
+        raise ValueError(f"{method} requires label_fraction=0")
+    if not unlabeled and label_fraction <= 0:
         raise ValueError("supervised calibration requires a positive label_fraction")
     if physics_scope not in ("selected", "all_train"):
         raise ValueError("physics_scope must be selected or all_train")
@@ -138,7 +167,7 @@ def read_calibration_view(
         arrays, unit=label_unit, fraction=label_fraction, seed=view_seed, role=role,
     )
     pools = {}
-    if method != "physics_only":
+    if not unlabeled:
         keep = first | second
         labels = read_soh_split(root, role, ("y1", "y2"))
         supervised = {
@@ -172,8 +201,10 @@ def read_calibration_view(
             torch.unique(pools["physics"]["battery_index"]).tolist() if "physics" in pools else []
         ),
         "physics_pair_count": len(pools["physics"]["x1"]) if "physics" in pools else 0,
-        "source_target_arrays_read": 0 if method == "physics_only" else 2,
+        "source_target_arrays_read": 0 if unlabeled else 2,
         "training_targets": "authorized_endpoints_only",
         "physics_targets_constructed": False,
     })
+    if method == "physics_anchor":
+        pools["anchor"], manifest["physical_anchor"] = build_physics_anchor_view(pools["physics"])
     return pools, manifest

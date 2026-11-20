@@ -11,7 +11,7 @@ from typing import Any
 import torch
 
 from soh_pylut.compression.artifacts import load_model_asset, save_model_asset, state_hash
-from soh_pylut.data.views import METHODS, select_training_batteries
+from soh_pylut.data.views import METHODS, UNLABELED_METHODS, select_training_batteries
 from soh_pylut.data_build.storage import read_soh_split
 from soh_pylut.evaluation.postcalibration import evaluate_calibration_assets
 from soh_pylut.modeling.compact_pikan import CompactKAN
@@ -45,8 +45,8 @@ def _training_specs(settings):
                 if method == "none":
                     continue
                 fractions = (
-                    [0.0] if method == "physics_only" and 0 in settings["label_fractions"]
-                    else [] if method == "physics_only"
+                    [0.0] if method in UNLABELED_METHODS and 0 in settings["label_fractions"]
+                    else [] if method in UNLABELED_METHODS
                     else [value for value in settings["label_fractions"] if value > 0]
                 )
                 for fraction in dict.fromkeys(fractions):
@@ -158,7 +158,7 @@ def _train_asset(
         f"data.physics_scope={cfg['calibration']['physics_scope']}",
         "execution.post_fit_test=false", "run.ckpt_path=null",
     ]
-    if method == "physics_only":
+    if method in UNLABELED_METHODS:
         overrides += [
             "data.validation_label_fraction=0", "task.profile=recovery",
             "task.beta=0", "task.monitor=val_objective",
@@ -256,6 +256,13 @@ def _generate_members(cfg, repository, dataset, run, provenance):
                 "optimizer_updates": training_result["optimizer_updates"],
                 "completed_epochs": training_result["completed_epochs"],
             }
+            if method == "physics_anchor":
+                calibration["physical_anchor"] = {
+                    "target_soh": training_cfg["task"]["anchor_soh"],
+                    "weight": training_cfg["task"]["anchor_weight"],
+                    "policy": views["train"]["physical_anchor"]["policy"],
+                    "target_source": "configured_soh_prior_not_measured_labels",
+                }
             asset = save_model_asset(
                 run.path / "assets" / key, calibrated, manifest["model"],
                 kind="calibrated_compact" if compact else "calibrated_quantized_lut",

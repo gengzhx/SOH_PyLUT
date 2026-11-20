@@ -1,0 +1,9 @@
+# @package _global_
+defaults:
+  - soh_pikan
+  - _self_
+run:
+  experiment: soh_physics_anchor
+calibration:
+  methods: [none, physics_only, physics_anchor]
+  label_fractions: [0.0]

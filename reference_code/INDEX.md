@@ -93,16 +93,16 @@
 ### `external-phylut-postcalibration` — 剪枝与量化后校准行为参考
 
 - 本地路径：`reference_code/external/PhyLUT-SOH`
-- 主要能力：S02 冻结 DDMM 的连续剪枝微调；S04/S06 双端点监督、冻结 DDMM PDE、q-only 硬前向训练、投影、方法自身验证目标、零标签访问隔离和固定电池预算。
+- 主要能力：S02 冻结 DDMM 的连续剪枝微调；S04/S06 双端点监督、冻结 DDMM PDE、q-only 硬前向训练、投影、方法自身验证目标、零标签访问隔离和固定电池预算；S04 按角色物理视图选取最早当前端点的 SOH=1 锚点。
 - 关键入口：`src/phylut_soh/experiments/r32_s02_engine.py`、`r32_s04.py`、`r32_s04_engine.py`、`r32_s06.py`，以及 `src/phylut_soh/contracts/r32_s04.py`；LR 复用 `experiments/r32_s01_engine.py:scheduled_lr`。
 - 来源：用户提供的本地 PhyLUT-SOH 项目；外部发布 URL 为 `UNKNOWN`。
 - 固定版本：`252a5751eadaf3baa0620a23d29d5417abcd57d1`，本地实际采用内容由下表 SHA-256 绑定。
 - 许可证：`UNKNOWN`；独立组织行为实现，不导入参考包、不复制独立训练引擎，再分发许可仍待确认。
 - 对应阶段或用途：本项目后校准 Task、数据视图、配方、校准阶段编排与 CPU fixture 工程验证。
 - 推荐参考模块：`data/{views,postcalibration}.py`、`tasks/{postcalibration_task,schedulers}.py`、`runners/postcalibrate.py`。
-- 不适用范围：不复制历史矩阵/固定电池数量、治理编号、独立 epoch 引擎、测试反馈、scale 联合 QAT、物理锚点、额外负对照或历史性能数字。
-- 已知限制：本项目 Train/Val 为整电池隔离，不能复用参考同一开发电池的跨角色名单；端点标签比例是本项目扩展。紧凑模型少标签/零标签也是扩展；原剪枝 loss/选模与量化校准 loss/选模分别保留，不能统一宣称完全相同算法。
-- 检查状态：2026-11-20，已核对双端点损失、PDE、投影、验证目标、epoch-1 LR 和标签访问路径；工程证据见后校准组件文档，正式恢复结论与许可确认仍为 `PENDING`。
+- 不适用范围：不复制历史矩阵/固定电池数量、治理编号、独立 epoch 引擎、测试反馈、scale 联合 QAT、后来固定 Train 锚点的变体、额外负对照或历史性能数字。
+- 已知限制：本项目 Train/Val 为整电池隔离，不能复用参考同一开发电池的跨角色名单；端点标签比例是本项目扩展。紧凑模型少标签/零标签也是扩展；原剪枝 loss/选模与量化校准 loss/选模分别保留，不能统一宣称完全相同算法。锚点目标与权重可配置也是扩展，默认均为 1；锚点是额外先验，不是测量标签，其有效性未由工程测试证明。
+- 检查状态：2026-11-20，已核对双端点损失、PDE、锚点选取/电池等权损失/按角色验证、投影、验证目标、epoch-1 LR 和标签访问路径；工程证据见后校准组件文档，正式恢复结论与许可确认仍为 `PENDING`。
 
 关键源码摘要（路径相对于 `src/phylut_soh/`）：
 

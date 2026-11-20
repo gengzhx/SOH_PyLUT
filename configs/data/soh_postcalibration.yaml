@@ -4,7 +4,7 @@ method: ${task.method}
 profile: ${task.profile}
 label_unit: battery
 label_fraction: 1.0
-# null：有标签方法使用完整原 Val；Physics-only 不读取 Val 标签。
+# null：有标签方法使用完整原 Val；两个零标签物理方法均不读取 Val 标签。
 validation_label_fraction: null
 view_seed: 0
 train_battery_count: null

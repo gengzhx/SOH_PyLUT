@@ -15,7 +15,7 @@ HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损�
 冻结后的逐电池拐点评价；完整正式训练矩阵与性能结论仍需实际计算确认。
 R32 语义的活动边剪枝、Float/B4/B8/B16 LUT、压缩资产和冻结评价已实现。
 Compression 已收敛为纯转换，剪枝微调统一迁入 Postcalibration；该阶段支持
-三位宽数据/物理/零标签校准、电池/循环端点预算、精确训练电池选择与双池范围控制、
+三位宽数据/物理/零标签校准（纯 PDE 或显式 SOH 锚点先验）、电池/循环端点预算、精确训练电池选择与双池范围控制、
 可选级联重新采样及完整回归/拐点评价。
 后校准已完成 CPU fixture 工程闭环，正式矩阵与恢复结论仍待实际计算。
 本文其余 SOH 目标架构尚未整体实现，
@@ -318,7 +318,7 @@ workflows/
 | `training/` | 六模型配方及 `soh_pruned_pikan`、`soh_lut_postcalibration`；后两者显式注入 model.manifest_path |
 | `hpo/` | 已有 PINN/PIKAN 的 49 组损失权重网格，按验证 MSE 选参 |
 | `compression/` | `soh_pikan.yaml` 继承 `/compress`；声明源、纯转换子阶段、M/R/B、域、资源和可选评价 |
-| `postcalibration/` | `soh_pikan` 与 `soh_few_battery`；声明资产、方法、训练电池数量/编号及选择 seed、标签比例、双池范围、级联及完整评价 |
+| `postcalibration/` | `soh_pikan`、`soh_few_battery` 与显式先验对照 `soh_physics_anchor`；声明资产、方法、训练电池数量/编号及选择 seed、标签比例、双池范围、级联及完整评价 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
 | `experiment/` | 纯 `dlrun` 实验清单：`soh_baseline.yaml`（六模型训练）、`soh_loss_search.yaml`（两项 HPO）、`soh_compression.yaml`（压缩 job） |
 | `workflow/` | `soh_baseline`、`soh_compression`、`soh_postcalibration` 阶段入口 |
