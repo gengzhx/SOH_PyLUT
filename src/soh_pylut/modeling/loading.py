@@ -22,3 +22,16 @@ def initialize_model(
         }
     model.load_state_dict(state, strict=True)
     return model
+
+
+def load_asset_model(
+    manifest_path: str | Path | None,
+    device: str | torch.device = "cpu",
+) -> nn.Module:
+    """从自包含压缩资产 manifest.yaml 重建并初始化模型，供 Hydra/run_train 直接实例化。"""
+    if manifest_path is None:
+        raise ValueError("model.manifest_path must point to a model asset manifest.yaml")
+    from soh_pylut.compression.artifacts import load_model_asset
+
+    model, _ = load_model_asset(manifest_path, device=device)
+    return model

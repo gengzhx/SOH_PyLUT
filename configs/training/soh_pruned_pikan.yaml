@@ -1,10 +1,9 @@
 # @package _global_
 defaults:
   - soh_pikan
+  - override /model: soh_asset
   - _self_
 
-# model 由 compression workflow 显式替换为已初始化的紧凑资产，不能从稠密随机模型微调。
-model: ???
 run:
   experiment: soh_pruned_pikan
 task:

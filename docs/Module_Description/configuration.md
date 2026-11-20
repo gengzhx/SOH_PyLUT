@@ -19,14 +19,15 @@
 
 ## 2. 主配置与执行关系
 
-`configs/` 下有四个主要配置入口：
+`configs/` 下的主要配置入口：
 
-| 主配置                 | 注册命令         | 职责                             |
-| ---------------------- | ---------------- | -------------------------------- |
-| `build_dataset.yaml` | `dlbuild-data` | 构建并保存数据版本、划分和统计量 |
-| `train.yaml`         | `dltrain`      | 组合组件并执行一次训练           |
-| `experiment.yaml`    | `dlrun`        | 定义有序训练与 HPO 任务清单       |
-| `hpo.yaml`           | `dlhpo`        | 定义超参数搜索方案               |
+| 主配置                 | 注册命令 / 入口     | 职责                             |
+| ---------------------- | ------------------- | -------------------------------- |
+| `build_dataset.yaml` | `dlbuild-data`    | 构建并保存数据版本、划分和统计量 |
+| `train.yaml`         | `dltrain`         | 组合组件并执行一次训练           |
+| `compress.yaml`      | `run_compress` / `dlrun` | 组合压缩、可选微调与评价参数 |
+| `experiment.yaml`    | `dlrun`           | 定义有序训练、HPO 与压缩任务清单 |
+| `hpo.yaml`           | `dlhpo`           | 定义超参数搜索方案               |
 
 注册命令不代表对应执行链路已经可用，当前限制见第 8 节。
 
@@ -53,8 +54,10 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 | ---------- | ------------------------------ | --------------------------------------- |
 | 数据构建   | `configs/build_dataset.yaml` | `configs/dataset_build/<任务名>.yaml` |
 | 单次训练   | `configs/train.yaml`         | `configs/training/<任务名>.yaml`      |
+| 模型压缩   | `configs/compress.yaml`      | `configs/compression/<方案名>.yaml`   |
 | 实验编排   | `configs/experiment.yaml`    | `configs/experiment/<方案名>.yaml`    |
 | 超参数搜索 | `configs/hpo.yaml`           | `configs/hpo/<方案名>.yaml`           |
+| 跨阶段编排 | 无共享默认（继承对应 `experiment/`） | `configs/workflow/<工作流名>.yaml` |
 
 开发要求：
 
@@ -623,7 +626,7 @@ hpo:
   n_trials: 10
 ```
 
-这两类方案覆盖编排参数，不另行维护训练流程。HPO 支持单目标串行搜索，具体接口见 [HPO 模块文档](run_hpo.md)；实验编排支持按顺序执行 `train`、`hpo` job，具体接口、结果和异常策略见 [实验编排模块文档](run_experiment.md)。
+这两类方案覆盖编排参数，不另行维护训练流程。HPO 支持单目标串行搜索，具体接口见 [HPO 模块文档](run_hpo.md)；实验编排支持按顺序执行 `train`、`hpo`、`compress` job，具体接口、结果和异常策略见 [实验编排模块文档](run_experiment.md)。
 
 `jobs[].overrides` 作用于 `config_name` 指定的操作配置。HPO job 内部训练的固定覆盖仍由 `hpo.overrides` 管理，不能把它与 job 覆盖列表混为一层。
 重新声明 `jobs` 或 `hpo.overrides` 列表会替换原列表；修改后者时必须保留搜索期间关闭测试的设置。
@@ -677,7 +680,8 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 | `src/soh_pylut/cli.py`                     | 配置组合与操作分发       |
 | `src/soh_pylut/runners/train.py`           | 单次训练编排             |
 | `src/soh_pylut/runners/hpo.py`             | Optuna 搜索及 trial 训练编排 |
-| `src/soh_pylut/runners/experiment.py`      | train/HPO 任务清单串行编排 |
+| `src/soh_pylut/runners/compress.py`        | 剪枝、LUT 与量化压缩编排 |
+| `src/soh_pylut/runners/experiment.py`      | train/HPO/compress 任务清单串行编排 |
 | `src/soh_pylut/experiments/results.py`     | 实验任务记录、状态计数与结果保存 |
 | `src/soh_pylut/utils/config.py`            | 公共配置组合、转换及配置异常 |
 | `src/soh_pylut/runners/components.py`      | 数据、模型和 Task 构建   |
@@ -714,7 +718,7 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 - tracking 不自动上传完整配置、源码或整个运行目录；关闭 tracking 的训练通过不能替代 MLflow 路径的验证。
 - GPU、分布式和续训需要分别验证，不能仅根据配置字段或 sync_dist 选项认定端到端行为已验收。
 - HPO 已实现单目标串行搜索、可选剪枝及 YAML 结果导出；当前使用内存 Study，不提供数据库恢复或并行 trial。详见 [HPO 模块文档](run_hpo.md)。
-- 实验编排已有串行 train/HPO job、状态快照和异常策略实现；没有矩阵自动展开、依赖调度或统计聚合。顶层 `--validate-only` 不加载各 job 的配置，源码存在也不代表混合训练链路已通过验收，详见 [实验编排模块文档](run_experiment.md)。
+- 实验编排已有串行 `train`/`hpo`/`compress` job、状态快照和异常策略实现；没有矩阵自动展开、依赖调度或统计聚合。顶层 `--validate-only` 不加载各 job 的配置，源码存在也不代表混合训练链路已通过验收，详见 [实验编排模块文档](run_experiment.md)。
 
 ### 8.3 配置复用建议
 

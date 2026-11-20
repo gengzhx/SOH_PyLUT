@@ -19,6 +19,7 @@ OPERATIONS = {
     "build_dataset": ("soh_pylut.data_build.builder", "run_data_build"),
     "train": ("soh_pylut.runners.train", "run_train"),
     "hpo": ("soh_pylut.runners.hpo", "run_hpo"),
+    "compress": ("soh_pylut.runners.compress", "run_compress"),
     "experiment": ("soh_pylut.runners.experiment", "run_experiment"),
 } #命令路由映射表,将各个业务操作的字符串别名，映射为对应的 (模块导入路径, 目标执行函数名) 元组
 
@@ -35,6 +36,12 @@ def train(cfg: Any | None = None):
 def run_hpo(cfg: Any | None = None):
     """组合搜索配置，并通过统一训练入口执行 Optuna 搜索。"""
     return _run("hpo", cfg)
+
+
+def run_compress(cfg: Any | None = None):
+    """组合压缩配置，并执行模型剪枝、LUT 构建与量化压缩流程。"""
+    return _run("compress", cfg)
+
 
 def run_experiment(cfg: Any | None = None):
     """Validate and dispatch the selected Execution Plan."""

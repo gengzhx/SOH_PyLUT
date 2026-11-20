@@ -16,7 +16,8 @@ PIKAN 具有最优预测精度或拐点误差。最终结论以冻结对象的�
 | `workflows/baseline/run.py`               | 阶段编排、预算展开、配置/代码来源记录、冻结清单       |
 | `workflows/baseline/report.py`            | 冻结候选对比、baseline 胜出判定与 CSV/YAML 导出       |
 | `workflows/baseline/summarize.py`         | 从实验结果重算 best checkpoint 综合指标               |
-| `configs/experiment/soh_baseline.yaml`    | 六模型清单、最终 seed、搜索 seed、搜索入口、评价角色  |
+| `configs/experiment/soh_baseline.yaml`    | 纯 `dlrun` 六模型训练清单，不含 workflow 私有字段    |
+| `configs/workflow/soh_baseline.yaml`      | 继承六模型清单并声明最终 seed、搜索 seed、搜索入口、评价角色 |
 | `configs/experiment/soh_loss_search.yaml` | 显式声明 PINN/PIKAN 两个 `type: hpo` job 及执行顺序 |
 | `configs/trainer/soh.yaml`                | 正式 epoch 预算及完整 split 的批数限制                |
 | `configs/training/soh_*.yaml`             | 六模型正式训练配方，继承同一 `soh_base`             |
@@ -79,8 +80,8 @@ uv run --frozen python workflows/baseline/run.py \
 uv run --frozen python workflows/baseline/run.py
 ```
 
-`dlrun --config-name=experiment/soh_baseline` 只执行 YAML 中的六个单 seed 训练 job，
-不执行包外入口的搜索、seed 展开、参数传递或冻结评价，不能代替上述完整命令。
+`dlrun --config-name=experiment/soh_baseline` 只执行纯实验 YAML 中的六个单 seed 训练 job，
+不执行 workflow 入口（`configs/workflow/soh_baseline.yaml`）的搜索、seed 展开、参数传递或冻结评价，不能代替上述完整命令。
 单独训练仍可使用 `dltrain --config-name=training/soh_<model>`。
 
 搜索实验本身可以直接交给公共 CLI：

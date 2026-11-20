@@ -44,9 +44,11 @@ CLI / Python 调用
     ├── 数据构建配置 → 数据构建流水线
     ├── 单次训练配置 → run_train
     ├── HPO 配置 → run_hpo → trial 配置 → run_train
+    ├── 压缩配置 → run_compress → 可选微调 → run_train
     └── 实验配置 → run_experiment
-                      ├── train job → run_train
-                      └── hpo job → run_hpo → run_train
+                      ├── train job    → run_train
+                      ├── hpo job      → run_hpo → run_train
+                      └── compress job → run_compress → 可选微调 → run_train
 
 run_train → DataModule / Model / Task → Trainer → 本地结果 / Tracking
 ```
@@ -62,7 +64,8 @@ HPO 负责生成 trial 训练配置，实验编排负责组合各 job 的训练�
 | `cli.py`                     | 命令参数、配置组合、操作分发和终端输出                    | 具体训练逻辑                         |
 | `runners/train.py`           | 单次训练流程编排                                          | batch、模型输出、loss 和 metric 语义 |
 | `runners/hpo.py`             | 训练配置覆盖、Study 编排、objective 提取与 run_train 调用 | 独立训练循环与任务专属算法           |
-| `runners/experiment.py`      | train/HPO 任务清单的串行编排、配置覆盖与异常策略          | 独立训练、参数采样与任务专属算法     |
+| `runners/compress.py`        | 模型剪枝、LUT 构建、量化、可选微调调度与冻结评价编排     | 独立训练循环                         |
+| `runners/experiment.py`      | train/HPO/compress 任务清单的串行编排、配置覆盖与异常策略 | 独立训练、参数采样与任务专属算法     |
 | `runners/components.py`      | 组件实例化与依赖注入                                      | 训练循环                             |
 | `runners/trainer_factory.py` | 创建 Trainer、实例化 Callback、注入外部 Logger            | 创建 Logger 或 tracking 会话         |
 | `runners/lightning_state.py` | 将 Lightning 状态转换为普通数据快照                       | 结果持久化                           |
@@ -177,17 +180,19 @@ Task
 | `dataset_build/` | 数据构建入口与方案                |
 | `training/`      | 单次训练入口与配方                |
 | `hpo/`           | 参数搜索方案                      |
-| `experiment/`    | 训练与 HPO 任务清单入口与方案     |
+| `compression/`   | 压缩执行方案                      |
+| `experiment/`    | 训练、HPO 与压缩任务清单入口与方案 |
+| `workflow/`      | 跨阶段串联与结果汇总的编排配置     |
 | `data/`          | 数据读取、预处理和批处理          |
-| `model/`         | 模型结构与输入输出适配            |
+| `model/`         | 模型结构、资产加载与输入输出适配  |
 | `task/`          | 监督目标、loss、metric 和优化组件 |
 | `trainer/`       | Trainer 执行参数                  |
 | `callbacks/`     | checkpoint 等训练事件组件         |
 | `runtime/`       | 设备、精度和数据加载资源          |
 | `tracking/`      | 日志、指标和产物记录              |
 
-根级 `build_dataset.yaml`、`train.yaml`、`experiment.yaml`、`hpo.yaml` 是可继承、可覆盖的公共默认配置。
-新增任务分别在 `dataset_build/`、`training/`、`experiment/`、`hpo/` 下创建具名方案，继承默认主配置并覆盖差异，不为单个任务改写共享默认值。
+根级 `build_dataset.yaml`、`train.yaml`、`compress.yaml`、`experiment.yaml`、`hpo.yaml` 是可继承、可覆盖的公共默认配置。
+新增任务分别在 `dataset_build/`、`training/`、`compression/`、`experiment/`、`hpo/`、`workflow/` 下创建具名方案，继承默认主配置并覆盖差异，不为单个任务改写共享默认值。
 具名入口与组件组配置应明确区分，不能因位于同一目录就按同一种方式加载。
 组合语法、示例和当前消费接口见 [配置开发参考](docs/Module_Description/configuration.md)。
 
@@ -242,12 +247,12 @@ trial
 ```text
 有序 job 清单
     → 组合独立操作配置
-    → run_train / run_hpo
+    → run_train / run_hpo / run_compress
     → 更新任务记录
     → 汇总状态与保存结果
 ```
 
-当前支持串行 `train`、`hpo` 任务及默认停止、普通任务失败后继续两种策略。
+当前支持串行 `train`、`hpo`、`compress` 任务及默认停止、普通任务失败后继续两种策略。
 中断与实验自身记录写入失败始终停止，任务结果保留成功、失败和待执行情况，不把失败记为零分。
 当前不自动展开矩阵、重试、传递任务依赖或计算多 seed 统计；后续统计也不得把重试视为新 seed 样本。
 具体接口、保存边界及验收要求见 [实验编排模块文档](docs/Module_Description/run_experiment.md)。
@@ -266,8 +271,9 @@ Task 只使用 Lightning 的日志接口，
 
 ```text
 CLI → runners / data_build
-run_experiment → run_train / run_hpo
+run_experiment → run_train / run_hpo / run_compress
 run_hpo → run_train
+run_compress → run_train
 runners → runtime / tracking / 组件
 Task → Model / Objective / 优化组件
 DataModule → Reader / Dataset / Transform / Collator

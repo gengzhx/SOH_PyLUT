@@ -24,7 +24,7 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
 | 数据构建 | 四源适配器、XJTU/HUST 配置组；四源 fixture 通过，真实 XJTU 读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
 | 训练数据与模型 | SOH pair、六模型、物理训练及活动边紧凑/Float/量化 LUT 表示 | 执行正式矩阵，独立判断收敛、恢复与压缩效果 |
-| 阶段处理 | 已有 baseline workflow 与 `workflows/compression/run.py`；基础训练和剪枝微调复用 run_train | 后校准等阶段按需增加入口 |
+| 阶段处理 | 已有 baseline workflow 与 `runners/compress.py`（可通过 `dlrun` 的 `compress` job 或 `workflows/compression/run.py` 调用）；基础训练和剪枝微调复用 `run_train` | 后校准等阶段按需增加入口 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
 实现存在不等于所有配置组合均已通过验证，框架支持范围以
@@ -88,7 +88,7 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
     → runs/ 中的训练现场与结果
 
 基础或压缩模型资产 + 配置 + 指定训练数据视图
-    → workflows/compression/ 调用 compression/ 和 modeling/
+    → run_compress（或通过 dlrun / workflows/compression/）调用 compression/、modeling/ 和可选 run_train
     → runs/ 中的转换结果
     → 显式导出至 record/artifacts/
 
@@ -107,8 +107,8 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
 搜索清单由 `configs/experiment/soh_loss_search.yaml` 显式声明两个 HPO job，
 workflow 在搜索结束后传递最优系数并展开最终 seed 训练，不修改公共 runner，
 再通过 `workflows/baseline/report.py` 编排 `evaluation/trajectory.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
-压缩已通过 `workflows/compression/run.py → compression/modeling/evaluation` 接入，
-零训练转换按明确 split 读取输入；可选微调仍调用 run_train，全部资产冻结后才评价。
+压缩已通过 `src/soh_pylut/runners/compress.py`（支持 `dlrun` 的 `type: compress` job 与 `workflows/compression/run.py` 薄入口）接入 `compression/modeling/evaluation`，
+零训练转换按明确 split 读取输入；可选微调复用 `training/soh_pruned_pikan`（`model/soh_asset` 加载自包含资产，支持 `dltrain` 独立启动）并调用 `run_train`，全部资产冻结后才评价。
 研究 bundle 保存完整 DDMM 和自包含的模型配置/权重，量化表使用真实整数编码落盘；
 当前自动保存至 runs，不自动导出 record。LUT 后校准、论文归档及统一 record 资产索引仍为目标。
 具体协议、B16 数值边界、PyTorch 边界梯度和支持范围见
@@ -210,7 +210,7 @@ src/soh_pylut/
 │   ├── dynamics.py
 │   ├── statistics.py
 │   └── export.py
-├── runners/                        # 保留 train/HPO/experiment 公共主干
+├── runners/                        # 保留 train/HPO/compress/experiment 公共主干
 ├── experiments/                    # 保留实验结果能力
 ├── runtime/
 ├── tracking/
@@ -282,15 +282,14 @@ workflows/
 - 搜索与模型选择只使用相应验证角色，按配置关闭候选训练后的 Test；冻结对象后再执行正式评价。
 - 零训练转换和评价不伪装成零 epoch 的训练，不隐式构造无关数据角色。
 
-当前 `run_experiment` 只支持 train/HPO 清单，不支持通用任务依赖和自动矩阵展开。
-压缩、独立评价及跨阶段衔接先由 `workflows/` 显式组织，
-暂不新增 `runners/compress.py`、`runners/evaluate.py`、对应公共 CLI 或通用依赖图系统。
-若将来确实形成通用公共能力，再同步框架架构、接口文档和测试。
+当前 `run_experiment` 已支持串行 `train`、`hpo`、`compress` job，但仍不支持通用任务依赖图和自动多 seed 矩阵展开。
+多阶段串联、跨阶段交接（如搜索结果向多 seed 训练传递）及论文统计导出由 `workflows/` 组织；
+压缩执行本身已下沉至包内 `runners/compress.py`，使单次压缩与剪枝微调分别可通过 `dlrun` 与 `dltrain` 独立启动。
 当前编排行为见 [run_experiment 模块文档](docs/Module_Description/run_experiment.md)。
 
 ## 7. 配置组织与参数归属
 
-保留 `configs/build_dataset.yaml`、`train.yaml`、`hpo.yaml`、`experiment.yaml` 四个公共入口。
+保留 `configs/build_dataset.yaml`、`train.yaml`、`compress.yaml`、`hpo.yaml`、`experiment.yaml` 公共入口。
 业务任务通过具名方案组合组件，不改写共享默认值。
 当前 `dataset_build/XJTU.yaml`、`HUST.yaml` 可作为组配置通过
 `dlbuild-data dataset_build=XJTU` 或 `dataset_build=HUST` 使用；
@@ -302,13 +301,14 @@ workflows/
 | --- | --- |
 | `dataset_build/` | 已有 XJTU、HUST 组配置；SOH 通过 source.dataset/root 选择来源，split.train/val/test 和 seed 决定电池划分 |
 | `data/` | 已有 `soh_hust_pairs.yaml`；其他来源、权限视图和后校准方案按需求扩展 |
-| `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 的结构与 I/O 适配 |
+| `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 与自包含资产加载（`soh_asset.yaml`）的接口适配 |
 | `task/` | 已有 SOH common/regression/physics 配置；后校准策略仍为目标 |
-| `training/` | 已有六个 `soh_<model>.yaml`，继承正式 SOH 基础配方；微调与后校准配方仍为目标 |
+| `training/` | 已有六个 `soh_<model>.yaml` 及独立可运行的 `soh_pruned_pikan.yaml`（通过 `model.manifest_path` 注入资产）；后校准配方仍为目标 |
 | `hpo/` | 已有 PINN/PIKAN 的 49 组损失权重网格，按验证 MSE 选参 |
-| `compression/` | 已有 `soh_pikan.yaml` 独立阶段入口；声明源、M/R/B、域留白、资源、可选微调与评价角色 |
+| `compression/` | 已有 `soh_pikan.yaml`（继承 `/compress`）；声明源、M/R/B、域留白、资源、可选微调与评价角色 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
-| `experiment/` | `soh_baseline.yaml` 声明六模型清单及 workflow 参数，`soh_loss_search.yaml` 显式声明两个 HPO job；完整流程由 `workflows/baseline/run.py` 消费 |
+| `experiment/` | 纯 `dlrun` 实验清单：`soh_baseline.yaml`（六模型训练）、`soh_loss_search.yaml`（两项 HPO）、`soh_compression.yaml`（压缩 job） |
+| `workflow/` | 跨阶段工作流编排配置：`soh_baseline.yaml`（整合搜索与多 seed 展开及评价）、`soh_compression.yaml` |
 | `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |
 | `runtime/`、`tracking/` | 运行资源、设备精度和记录方式 |
 

@@ -13,7 +13,7 @@ from soh_pylut.runtime.results import TrainResult
 from soh_pylut.utils.io import write_yaml
 
 
-JobType = Literal["train", "hpo"]
+JobType = Literal["train", "hpo", "compress"]
 
 JobStatus = Literal[
     "pending",
@@ -47,7 +47,7 @@ class ExperimentJobResult(TypedDict):
     started_at: str | None
     finished_at: str | None
     config_path: str | None
-    result: TrainResult | HpoResult | None
+    result: TrainResult | HpoResult | dict[str, Any] | None
     error: ExperimentError | None
 
 

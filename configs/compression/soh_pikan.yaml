@@ -1,37 +1,9 @@
 # @package _global_
-# 独立的包外阶段入口；不交给仅支持 train/HPO 的 run_experiment。
+defaults:
+  - /compress
+  - _self_
+
 run:
-  path: runs/compression
   experiment: soh_pikan
-  ckpt_path: null
 source:
-  checkpoint: null
   training_config: training/soh_pikan
-  overrides: []
-compression:
-  device: cpu
-  num_threads: 1
-  chunk_size: 2048
-  retention_percentages: [12.5, 25.0, 50.0, 75.0, 100.0]
-  active_edge_quotas:
-    "12.5": [128, 450, 240, 128, 4]
-    "25.0": [255, 900, 480, 256, 8]
-    "50.0": [510, 1800, 960, 512, 16]
-    "75.0": [765, 2700, 1440, 768, 24]
-    "100.0": [1020, 3600, 1920, 1024, 32]
-  resolutions: [2, 4, 8, 16, 32, 64, 128]
-  quantization_bits: [4, 8, 16]
-  domain:
-    margin_fraction: 0.02
-    margin_floor: 0.0001
-finetune:
-  enabled: false
-  training_config: training/soh_pruned_pikan
-  overrides: []
-limits:
-  train_pairs: null
-  evaluation_pairs: null
-evaluation:
-  split: val
-  batch_size: 512
-  oracle_samples: 64

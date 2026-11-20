@@ -73,7 +73,7 @@ def run_train(
             cfg["data"],
             run=run,
         ) #创建datamodule
-        model = build_model(cfg["model"]) #
+        model = build_model(cfg["model"], run=run) #
         task = build_task(cfg["task"],model=model)
 
         bundle = build_trainer(

@@ -28,12 +28,16 @@
 | `src/soh_pylut/compression/quantization.py`           | 按目标共享 scale 的转换和 q-latent 投影                |
 | `src/soh_pylut/modeling/layers/{lut,quantization}.py` | 坐标映射、读取、舍入、STE、Q15 与整数 oracle 原语      |
 | `src/soh_pylut/modeling/lut_pikan.py`                 | Float/量化活动边网络、硬前向和逐层统计                 |
-| `src/soh_pylut/modeling/loading.py`                   | 显式完整权重初始化，与恢复原训练分离                   |
+| `src/soh_pylut/modeling/loading.py`                   | 显式完整权重与压缩资产模型加载，与恢复原训练分离       |
 | `src/soh_pylut/compression/{artifacts,cost}.py`       | 资产配置/权重/摘要与张量成本口径                       |
 | `src/soh_pylut/evaluation/compression.py`             | 复用 SOHRegressionMetric 的样本指标及数值诊断          |
-| `workflows/compression/run.py`                        | 读取配置、转换、可选调用 run_train、冻结、评价         |
-| `configs/compression/soh_pikan.yaml`                  | 压缩操作入口与矩阵、资源、限额                         |
-| `configs/training/soh_pruned_pikan.yaml`              | 冻结 DDMM 的剪枝微调配方                               |
+| `src/soh_pylut/runners/compress.py`                   | 压缩主执行器：转换、可选调用 `run_train` 微调、冻结、评价 |
+| `workflows/compression/run.py`                        | 薄入口：委托包内 `run_compress` / `run_experiment`     |
+| `configs/compress.yaml`                               | 压缩操作公共默认配置                                   |
+| `configs/compression/soh_pikan.yaml`                  | 继承 `/compress` 的 SOH PIKAN 压缩方案与矩阵、限额     |
+| `configs/experiment/soh_compression.yaml`             | 将压缩作为 `type: compress` job 接入 `dlrun` 的实验清单 |
+| `configs/model/soh_asset.yaml`                        | 通过 `manifest_path` 直接重建自包含压缩资产的模型配置  |
+| `configs/training/soh_pruned_pikan.yaml`              | 冻结 DDMM 的剪枝微调配方（支持 `dltrain` 独立启动）    |
 
 ```text
 明确的本项目 Lightning checkpoint + 模型重建配置 + 固定数据版本
@@ -135,8 +139,8 @@ B4/B8 实际容器是 int8，B16 是 int16，B4 不宣称具有 nibble 存储节
 损失、指标和 best checkpoint 选择复用现有 Task；M100 永远不微调。
 微调的 alpha/beta、预算和学习率来自具名训练配方。
 `build_pruning_lr` 单独复现参考 epoch-1 学习率索引，不改变基础模型调度器。
-`training/soh_pruned_pikan` 的 model 为必填，由 workflow 注入已有紧凑权重，
-不能直接当作随机稠密训练配方执行。
+`training/soh_pruned_pikan` 默认使用 `model/soh_asset`，通过 `model.manifest_path=<asset_manifest>` 加载已有紧凑资产，
+既可由压缩 runner 自动注入并调度微调，也可通过 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...` 单独启动。
 
 评价默认 Val，关闭所有微调后的自动 Test。全部转换资产冻结后，才读取指定评价角色。
 回归沿用 x1/y1 的比例单位及样本级聚合，另报相对父资产的预测差异、
@@ -194,7 +198,7 @@ uv run --frozen python workflows/compression/run.py \
   limits.train_pairs=1024 limits.evaluation_pairs=128
 ```
 
-去掉两个 limits 覆盖使用完整角色；`compression.device=cuda` 选择 GPU 转换/评价。
+也可通过 `dlrun --config-name=experiment/soh_compression` 作为标准实验 job 调度压缩，或通过 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...` 单独启动剪枝微调。
 `finetune.enabled=true` 开启剪枝微调，缩减训练预算使用：
 
 ```text

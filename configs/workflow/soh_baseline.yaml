@@ -1,0 +1,17 @@
+# @package _global_
+defaults:
+  - /experiment/soh_baseline
+  - _self_
+
+baseline:
+  output_dir: runs/baseline
+  seeds: [0, 1, 2]
+  # 搜索 seed 与最终三次独立训练分离，不复用搜索权重。
+  search_seed: 42
+  # HPO job 的名称、类型、入口和顺序由独立 experiment 配置声明。
+  search_config: experiment/soh_loss_search
+  train_config: experiment/soh_baseline
+  # 同时作用于搜索训练和最终训练，轻量验证也只覆盖同一正式路径。
+  training_overrides: []
+  hpo_overrides: []
+  evaluation_stage: test

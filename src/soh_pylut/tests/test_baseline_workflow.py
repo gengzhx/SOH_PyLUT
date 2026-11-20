@@ -40,7 +40,9 @@ export_baseline_comparison = REPORT.export_baseline_comparison
 
 def test_search_jobs_are_declared_as_public_experiment_jobs():
     repository = require_repository_root(ROOT)
-    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="experiment/soh_baseline"))
+    pure_experiment = to_plain_dict(compose_config(ROOT / "configs", config_name="experiment/soh_baseline"))
+    assert "baseline" not in pure_experiment
+    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="workflow/soh_baseline"))
     assert cfg["baseline"]["search_config"] == "experiment/soh_loss_search"
     assert "searches" not in cfg["baseline"]
     declared = to_plain_dict(compose_config(
@@ -77,7 +79,7 @@ def test_search_experiment_preserves_declared_order_and_override_precedence(tmp_
     )
     source = search_path.read_text(encoding="utf-8")
     cfg = to_plain_dict(compose_config(
-        tmp_path / "configs", config_name="experiment/soh_baseline",
+        tmp_path / "configs", config_name="workflow/soh_baseline",
     ))
     cfg["baseline"]["search_seed"] = 19
     cfg["baseline"]["hpo_overrides"] = ["hpo.n_trials=2"]
@@ -111,7 +113,7 @@ def test_search_experiment_preserves_declared_order_and_override_precedence(tmp_
 
 def test_formal_plan_has_98_search_and_18_independent_training_calls():
     repository = require_repository_root(ROOT)
-    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="experiment/soh_baseline"))
+    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="workflow/soh_baseline"))
     plan = WORKFLOW.describe_plan(cfg, repository)
     assert plan["search_training_calls"] == 98
     assert plan["final_training_calls"] == 18
@@ -252,7 +254,7 @@ def baseline_workflow_run(tmp_path_factory):
         "statistics": {},
     }, root=root)
     repository = require_repository_root(root)
-    cfg = to_plain_dict(compose_config(root / "configs", config_name="experiment/soh_baseline"))
+    cfg = to_plain_dict(compose_config(root / "configs", config_name="workflow/soh_baseline"))
     cfg["baseline"]["seeds"] = [0]
     cfg["baseline"]["hpo_overrides"] = ["hpo.n_trials=2", "hpo.grid_values=[0.1,1.0]"]
     cfg["baseline"]["training_overrides"] = [

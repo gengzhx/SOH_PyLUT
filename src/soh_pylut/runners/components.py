@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from hydra.utils import instantiate
@@ -34,17 +35,30 @@ def build_datamodule(
         _convert_="all",
     )
 
-def build_model(cfg: Mapping[str, Any]) -> nn.Module:
+def build_model(
+    cfg: Mapping[str, Any],
+    *,
+    run: RunContext | None = None,
+) -> nn.Module:
     """根据 model 配置创建模型。
 
     Args:
         cfg: 已解析的模型配置，包含 _target_ 和模型构造参数。
+        run: 可选运行上下文，用于将资产/权重相对路径解析到仓库根目录下。
 
     Returns:
         实例化后的模型，不包含训练循环和优化器。
     """
+    resolved = dict(cfg)
+    if run is not None:
+        for key in ("manifest_path", "weights_path"):
+            value = resolved.get(key)
+            if value:
+                path = Path(value)
+                if not path.is_absolute():
+                    resolved[key] = str((run.root / path).resolve())
     return instantiate(
-        dict(cfg),
+        resolved,
         _convert_="all",
     )
 

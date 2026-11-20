@@ -36,6 +36,8 @@ def state_hash(module: nn.Module) -> str:
     return digest.hexdigest()
 
 
+
+
 def solution_config(solution: CompactKAN | LUTKAN) -> dict[str, Any]:
     """由实际图与域生成可被 Hydra 重建的配置，不保存表值副本。"""
     cfg = {
@@ -96,7 +98,7 @@ def _numeric_contract(solution: nn.Module) -> dict[str, Any]:
 
 def save_model_asset(
     directory: str | Path, model: nn.Module, model_cfg: Mapping[str, Any],
-    *, kind: str, provenance: Mapping[str, Any],
+    *, kind: str, provenance: Mapping[str, Any] | None = None,
 ) -> Path:
     """新建自包含研究 bundle，含完整 DDMM；量化表以真实整数 dtype 落盘。
 
@@ -120,7 +122,7 @@ def save_model_asset(
         "schema_version": "soh-compression-asset-v1", "kind": kind,
         "model": deepcopy(dict(model_cfg)),
         "weights": {"path": weights.name, "sha256": file_hashe(weights)},
-        "provenance": dict(provenance), "cost": cost,
+        "provenance": dict(provenance or {}), "cost": cost,
         "numeric": _numeric_contract(solution),
         "bundle": {
             "contains_ddmm": True,

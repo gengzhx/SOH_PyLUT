@@ -131,7 +131,7 @@ def evaluate_checkpoint(
         checkpoint_path=checkpoint_path,
     )
     datamodule = build_datamodule(cfg["data"], run=run)
-    task = build_task(cfg["task"], model=build_model(cfg["model"]))
+    task = build_task(cfg["task"], model=build_model(cfg["model"], run=run))
     # 评价只恢复模型/Task 状态，不恢复训练回调、优化器或训练循环。
     state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     task.load_state_dict(state["state_dict"])

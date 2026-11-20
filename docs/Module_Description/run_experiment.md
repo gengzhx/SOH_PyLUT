@@ -2,13 +2,13 @@
 
 ## 1. 模块定位与职责边界
 
-`run_experiment` 按配置组织多项训练与 HPO 任务，串行执行、记录状态并收集结果，是实验任务的统一编排入口。
+`run_experiment` 按配置组织训练、HPO 与压缩任务，串行执行、记录状态并收集结果，是实验任务的统一编排入口。
 
 ```text
 实验配置 experiment.jobs
-    → train job → run_train
-    → hpo job   → run_hpo → 多次 run_train
-    → train job → run_train
+    → train job    → run_train
+    → hpo job      → run_hpo → 多次 run_train
+    → compress job → run_compress → 可选 run_train
                          ↓
                   ExperimentResult
 ```
@@ -37,6 +37,7 @@
 | `src/soh_pylut/experiments/results.py`  | 初始任务记录、结果结构、快照组装与保存 |
 | `src/soh_pylut/runners/train.py`        | 执行单次训练，返回 `TrainResult`     |
 | `src/soh_pylut/runners/hpo.py`          | 执行一项搜索，返回 `HpoResult`       |
+| `src/soh_pylut/runners/compress.py`     | 执行一次压缩、可选微调与评价，返回压缩结果 |
 | `src/soh_pylut/utils/config.py`         | Hydra 配置组合与普通字典转换           |
 | `src/soh_pylut/cli.py`                  | 命令参数、顶层配置组合及操作分发       |
 | `configs/experiment.yaml`                 | 公共默认实验配置                       |
@@ -96,7 +97,7 @@ experiment:
 | `experiment.on_error`   | `raise` 表示任务失败后停止；`continue` 表示记录普通任务失败后继续；缺省为 `raise` |
 | `experiment.jobs`       | 按顺序执行的任务列表                                                                    |
 | `jobs[].name`           | 任务显示名称；缺省为 `job-000` 等，不作为任务记录目录名                               |
-| `jobs[].type`           | `train` 或 `hpo`，决定调用的 runner                                                 |
+| `jobs[].type`           | `train`、`hpo` 或 `compress`，决定调用的 runner                                           |
 | `jobs[].config_name`    | 对应操作的完整 Hydra 配置入口，不带 `.yaml` 后缀                                      |
 | `jobs[].overrides`      | 应用于该配置入口的 Hydra 覆盖表达式；缺省为空列表                                       |
 
@@ -164,7 +165,7 @@ for job in state["jobs"]:
     current_job = None
 ```
 
-`_run_job()` 负责组合任务配置、保存 `config.yaml`，再按 `type` 调用 `run_train` 或 `run_hpo`。
+`_run_job()` 负责组合任务配置、保存 `config.yaml`，再按 `type` 调用 `run_train`、`run_hpo` 或 `run_compress`。
 成功后，它把返回结果的独立副本放入 `job["result"]`，并更新状态和结束时间；普通失败交由 `_handle_job_error()` 处理。
 
 两次 `_save_progress()` 的内容不同：
@@ -330,7 +331,7 @@ CLI 正常拿到结果时会打印 YAML，`status != "success"` 时退出码为 
 
 ## 8. 当前支持范围与限制
 
-- 已有源码支持 `train`、`hpo` 两种任务、顺序串行执行及 YAML 结果保存；源码存在不等于所有组合已通过验收。
+- 已有源码支持 `train`、`hpo`、`compress` 三种任务、顺序串行执行及 YAML 结果保存；源码存在不等于所有组合已通过验收。
 - 尚未提供并行调度、自动重试、断点恢复、依赖图、上游结果注入或自动最优参数重训。
 - 当前没有自动矩阵展开、多 seed 统计、跨任务统一指标排名或额外的实验级 MLflow 父会话。
 - HPO 执行期间实验 job 保持 `running`，不会按 trial 更新实验进度；中断时也不保证导出完整的内存 Study 或 `HpoResult`。

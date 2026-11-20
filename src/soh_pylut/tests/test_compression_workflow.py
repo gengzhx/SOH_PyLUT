@@ -8,8 +8,14 @@ import numpy as np
 import pytest
 import torch
 
-from soh_pylut.compression.artifacts import load_model_asset, state_hash
+from soh_pylut.compression.artifacts import (
+    load_model_asset, replace_solution_config, save_model_asset, state_hash,
+)
+from soh_pylut.modeling.compact_pikan import CompactKAN
+from soh_pylut.modeling.layers.active_edges import all_active_edges
 from soh_pylut.runners.components import build_model
+from soh_pylut.runners.experiment import run_experiment
+from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import file_hashe, read_yaml, write_yaml
@@ -162,3 +168,52 @@ def test_compression_rejects_resume_before_overwriting_any_source_files(reposito
         MODULE.run_compression(cfg, context=context)
     assert file_hashe(checkpoint) == before
     assert not (checkpoint.parent.parent / "config.yaml").exists()
+
+
+def test_pruned_finetuning_runs_standalone_via_dltrain(repository):
+    context, _, source = repository
+    pikan_cfg = to_plain_dict(compose_config(context.root / "configs", config_name="training/soh_pikan"))
+    widths = [source.solution_u.layers[0].in_features] + [
+        layer.out_features for layer in source.solution_u.layers
+    ]
+    compact = CompactKAN.from_dense(source.solution_u, all_active_edges(widths))
+    source.solution_u = compact
+    source.dynamical_F.requires_grad_(False)
+    asset_cfg = replace_solution_config(pikan_cfg["model"], compact)
+    manifest = save_model_asset(context.root / "runs/standalone_asset", source, asset_cfg, kind="pruned_prefinetune")
+    training_cfg = to_plain_dict(compose_config(
+        context.root / "configs",
+        config_name="training/soh_pruned_pikan",
+        overrides=[
+            f"model.manifest_path={manifest.relative_to(context.root)}",
+            "runtime=cpu",
+            "trainer.max_epochs=1",
+            "trainer.limit_train_batches=1",
+            "trainer.limit_val_batches=1",
+            "data.dataloader.train.batch_size=4",
+            "data.dataloader.val.batch_size=4",
+            "runtime.dataloader.num_workers=0",
+            "execution.post_fit_test=false",
+        ],
+    ))
+    result = run_train(training_cfg, context=context)
+    assert result["status"] == "success"
+    assert Path(result["best_checkpoint"]).is_file()
+
+
+def test_compression_runs_as_experiment_job_via_dlrun(repository):
+    context, checkpoint, _ = repository
+    exp_cfg = to_plain_dict(compose_config(context.root / "configs", config_name="experiment/soh_compression"))
+    exp_cfg["experiment"]["jobs"][0]["overrides"] = [
+        f"source.checkpoint={checkpoint.relative_to(context.root)}",
+        "compression.retention_percentages=[25.0]",
+        "compression.resolutions=[2]",
+        "compression.quantization_bits=[4]",
+        "evaluation.oracle_samples=2",
+    ]
+    result = run_experiment(exp_cfg, context=context)
+    assert result["status"] == "success"
+    job = result["jobs"][0]
+    assert job["type"] == "compress"
+    assert job["status"] == "success"
+    assert job["result"]["member_count"] == 4

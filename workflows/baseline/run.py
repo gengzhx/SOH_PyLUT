@@ -51,12 +51,24 @@ def search_experiment(cfg: dict[str, Any], repository: RepositoryContext) -> dic
 
 
 def training_experiment(
-    cfg: dict[str, Any], best_params: dict[str, dict[str, Any]],
+    cfg: dict[str, Any],
+    best_params: dict[str, dict[str, Any]],
+    repository: RepositoryContext | None = None,
 ) -> dict[str, Any]:
     """展开模型 × seed；搜索只传递参数，不复用权重或优化器状态。"""
     settings = cfg["baseline"]
+    recipes = cfg.get("experiment", {}).get("jobs")
+    experiment_name = cfg.get("experiment", {}).get("name")
+    if recipes is None:
+        if repository is None or not settings.get("train_config"):
+            raise ValueError("baseline workflow requires experiment.jobs or baseline.train_config")
+        declared = to_plain_dict(compose_config(
+            repository.root / "configs", config_name=settings["train_config"],
+        ))
+        recipes = declared["experiment"]["jobs"]
+        experiment_name = experiment_name or declared["experiment"]["name"]
     jobs = []
-    for recipe in cfg["experiment"]["jobs"]:
+    for recipe in recipes:
         model = recipe["name"]
         for seed in settings["seeds"]:
             jobs.append({
@@ -70,14 +82,14 @@ def training_experiment(
                         f"{path}={json.dumps(value)}"
                         for path, value in best_params.get(model, {}).items()
                     ],
-                    f"run.experiment={cfg['experiment']['name']}_{model}_final",
+                    f"run.experiment={experiment_name}_{model}_final",
                     f"run.seed={seed}",
                     "run.ckpt_path=null",
                     "execution.post_fit_test=false",
                 ],
             })
     return {"experiment": {
-        "name": f"{cfg['experiment']['name']}_final",
+        "name": f"{experiment_name}_final",
         "on_error": "raise",
         "jobs": jobs,
     }}
@@ -98,7 +110,7 @@ def describe_plan(cfg: dict[str, Any], repository: RepositoryContext) -> dict[st
             overrides=hpo["overrides"],
         )
         search_calls += hpo["n_trials"]
-    training = training_experiment(cfg, {})
+    training = training_experiment(cfg, {}, repository=repository)
     for job in training["experiment"]["jobs"]:
         compose_config(
             repository.root / "configs", config_name=job["config_name"],
@@ -220,7 +232,7 @@ def run_baseline(
     if frozen_file.exists():
         frozen = read_yaml(frozen_file)
     else:
-        train_cfg = training_experiment(cfg, best_params)
+        train_cfg = training_experiment(cfg, best_params, repository=repository)
         trained = _run_stage("Training", train_cfg, final_dir, repository)
         frozen = freeze_candidates(trained, best_params, repository)
         write_yaml(frozen_file, frozen)
@@ -250,7 +262,7 @@ def run_baseline(
 def main() -> None:
     """读取同一正式配置；--validate-only 只检查组合，--resume 支持从中断目录续跑。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config-name", default="experiment/soh_baseline")
+    parser.add_argument("--config-name", default="workflow/soh_baseline")
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("overrides", nargs="*")

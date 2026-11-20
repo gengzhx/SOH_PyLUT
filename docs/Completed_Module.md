@@ -31,7 +31,7 @@
 | [configuration.md](Module_Description/configuration.md) | `configs/` | 配置职责、组合约定与深度学习任务扩展开发说明 |
 | [run_train.md](Module_Description/run_train.md) | `runners/`、`runtime/`、训练组件与 `tracking/` | 单次训练编排、组件契约、变换流水线、组合损失及新任务开发与验收 |
 | [run_hpo.md](Module_Description/run_hpo.md) | `runners/hpo.py`、`hpo/` | Optuna 单目标串行搜索、配置覆盖、剪枝、结果保存及验收边界 |
-| [run_experiment.md](Module_Description/run_experiment.md) | `runners/experiment.py`、`experiments/results.py` | train/HPO 任务清单、配置覆盖、进度快照、异常策略及新任务编排与验收 |
+| [run_experiment.md](Module_Description/run_experiment.md) | `runners/experiment.py`、`runners/compress.py`、`experiments/results.py` | train/HPO/compress 任务清单、配置覆盖、进度快照、异常策略及新任务编排与验收 |
 
 登记到本节的文档应有实际正文，
 准确说明已经实现的能力、采用的设计和使用方式。
@@ -46,8 +46,8 @@
 | [soh_data.md](Component_Description/soh_data.md) | `data_build/adapters/soh.py`、`data_build/{schema,processing,splits,storage}.py`、`data/datasets.py` | 四源单独选择、清洗与 per-CSV 归一化、电池级划分、六字段 pair NPZ 读写，以及训练接入与追溯限制 |
 | [soh_models.md](Component_Description/soh_models.md) | `data/datasets.py`、`modeling/{mlp,cnn,transformer,physics}.py`、`modeling/layers/`、`evaluation/evaluator.py` | HUST 六模型、训练接入、样本级综合指标、最佳 checkpoint 评价、smoke 配方及导出 |
 | [soh_physics_training.md](Component_Description/soh_physics_training.md) | `tasks/{losses,physics_task,metrics,schedulers}.py`、`modeling/physics.py` | PINN/PIKAN 输入自动微分、pair 损失、双优化器、参考 LR、验证和恢复边界 |
-| [baseline_experiment.md](Component_Description/baseline_experiment.md) | `workflows/baseline/{run,report,summarize}.py`、`evaluation/{evaluator,trajectory,knee}.py` | HUST 六模型正式配方、49 组损失权重搜索、独立 seed 训练、冻结评价与逐电池拐点导出 |
-| [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`workflows/compression/run.py` | R32 重要性与嵌套可达剪枝、可选冻结 DDMM 微调、整域 Float/B4/B8/B16、资产与成本、数值限制及验证 |
+| [baseline_experiment.md](Component_Description/baseline_experiment.md) | `workflows/baseline/{run,report,summarize}.py`、`configs/workflow/soh_baseline.yaml`、`evaluation/{evaluator,trajectory,knee}.py` | HUST 六模型正式配方、49 组损失权重搜索、独立 seed 训练、冻结评价与逐电池拐点导出 |
+| [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`runners/compress.py`、`workflows/compression/run.py` | R32 重要性与嵌套可达剪枝、可选冻结 DDMM 微调、整域 Float/B4/B8/B16、资产与成本、数值限制及验证 |
 
 同一数据流程或紧密关联的组件可以集中说明，
 不要求为每个源码文件建立独立文档。

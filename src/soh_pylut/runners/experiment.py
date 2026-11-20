@@ -18,6 +18,7 @@ from soh_pylut.experiments.results import (
     create_job_records,
     save_experiment_result,
 )
+from soh_pylut.runners.compress import run_compress
 from soh_pylut.runners.hpo import run_hpo
 from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import (
@@ -121,6 +122,7 @@ def _run_job(
         handler = {
             "train": run_train,
             "hpo": run_hpo,
+            "compress": run_compress,
         }[job["type"]]
 
         result = handler(job_cfg, context=repository)

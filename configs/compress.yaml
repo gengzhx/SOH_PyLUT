@@ -1,0 +1,22 @@
+run:
+  path: runs/compression
+  experiment: default
+  ckpt_path: null
+source:
+  checkpoint: null
+  training_config: training/soh_pikan
+  overrides: []
+compression:
+  device: cpu
+  num_threads: 1
+  chunk_size: 2048
+  retention_percentages: [12.5, 25.0, 50.0, 75.0, 100.0]
+  resolutions: [2, 4, 8, 16, 32, 64, 128]
+  quantization_bits: [4, 8, 16]
+  domain:
+    margin_fraction: 0.02
+    margin_floor: 0.0001
+evaluation:
+  split: val
+  batch_size: 512
+  oracle_samples: 64
