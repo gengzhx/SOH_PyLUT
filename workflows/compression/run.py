@@ -7,11 +7,10 @@ import yaml
 
 from soh_pylut.runners.compress import run_compression, validate_compression_config
 from soh_pylut.runners.experiment import run_experiment
-from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
 
-__all__ = ["run_compression", "run_train", "validate_compression_config", "main"]
+__all__ = ["run_compression", "validate_compression_config", "main"]
 
 
 def _validate_entry(cfg: dict[str, Any], repository: RepositoryContext) -> dict[str, Any]:

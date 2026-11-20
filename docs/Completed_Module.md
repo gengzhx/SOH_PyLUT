@@ -47,7 +47,8 @@
 | [soh_models.md](Component_Description/soh_models.md) | `data/datasets.py`、`modeling/{mlp,cnn,transformer,physics}.py`、`modeling/layers/`、`evaluation/evaluator.py` | HUST 六模型、训练接入、样本级综合指标、最佳 checkpoint 评价、smoke 配方及导出 |
 | [soh_physics_training.md](Component_Description/soh_physics_training.md) | `tasks/{losses,physics_task,metrics,schedulers}.py`、`modeling/physics.py` | PINN/PIKAN 输入自动微分、pair 损失、双优化器、参考 LR、验证和恢复边界 |
 | [baseline_experiment.md](Component_Description/baseline_experiment.md) | `workflows/baseline/{run,report,summarize}.py`、`configs/workflow/soh_baseline.yaml`、`evaluation/{evaluator,trajectory,knee}.py` | HUST 六模型正式配方、49 组损失权重搜索、独立 seed 训练、冻结评价与逐电池拐点导出 |
-| [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`runners/compress.py`、`workflows/compression/run.py` | R32 重要性与嵌套可达剪枝、可选冻结 DDMM 微调、整域 Float/B4/B8/B16、资产与成本、数值限制及验证 |
+| [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`runners/compress.py`、`workflows/compression/run.py` | R32 重要性与嵌套可达剪枝、纯转换与紧凑资产重新采样、整域 Float/B4/B8/B16、资产与成本、数值限制及验证 |
+| [lut_postcalibration.md](Component_Description/lut_postcalibration.md) | `data/{views,postcalibration}.py`、`tasks/postcalibration_task.py`、`runners/postcalibrate.py`、`evaluation/postcalibration.py`、`workflows/postcalibration/` | 剪枝微调迁移、三位宽校准、固定标签预算、精确电池/双池范围与选择矩阵、级联转换、冻结后完整回归与百分比拐点评价 |
 
 同一数据流程或紧密关联的组件可以集中说明，
 不要求为每个源码文件建立独立文档。

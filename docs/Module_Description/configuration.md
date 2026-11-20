@@ -25,7 +25,8 @@
 | ---------------------- | ------------------- | -------------------------------- |
 | `build_dataset.yaml` | `dlbuild-data`    | 构建并保存数据版本、划分和统计量 |
 | `train.yaml`         | `dltrain`         | 组合组件并执行一次训练           |
-| `compress.yaml`      | `run_compress` / `dlrun` | 组合压缩、可选微调与评价参数 |
+| `compress.yaml`      | `run_compress` / `dlrun` | 组合无训练压缩与可选评价参数 |
+| `postcalibrate.yaml` | 后校准 workflow / Python | 组合校准方法、标签预算、级联及完整评价 |
 | `experiment.yaml`    | `dlrun`           | 定义有序训练、HPO 与压缩任务清单 |
 | `hpo.yaml`           | `dlhpo`           | 定义超参数搜索方案               |
 
@@ -46,7 +47,7 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 
 ### 2.1 默认主配置与具名任务配置
 
-`configs/` 根目录下的四个主配置是可继承、可覆盖的公共默认配置，主要定义默认组件组合及执行所需的基础字段，不用于反复记录具体任务的差异。
+`configs/` 根目录下的主配置是可继承、可覆盖的默认配置，主要定义默认组件组合及执行所需的基础字段，不用于反复记录具体任务的差异。
 
 新增任务或实验方案时，应创建独立的具名配置：
 
@@ -55,9 +56,10 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 | 数据构建   | `configs/build_dataset.yaml` | `configs/dataset_build/<任务名>.yaml` |
 | 单次训练   | `configs/train.yaml`         | `configs/training/<任务名>.yaml`      |
 | 模型压缩   | `configs/compress.yaml`      | `configs/compression/<方案名>.yaml`   |
+| 后校准阶段 | `configs/postcalibrate.yaml` | `configs/postcalibration/<方案名>.yaml` |
 | 实验编排   | `configs/experiment.yaml`    | `configs/experiment/<方案名>.yaml`    |
 | 超参数搜索 | `configs/hpo.yaml`           | `configs/hpo/<方案名>.yaml`           |
-| 跨阶段编排 | 无共享默认（继承对应 `experiment/`） | `configs/workflow/<工作流名>.yaml` |
+| 跨阶段编排 | 继承对应阶段或 `experiment/` | `configs/workflow/<工作流名>.yaml` |
 
 开发要求：
 

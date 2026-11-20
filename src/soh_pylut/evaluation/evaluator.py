@@ -18,6 +18,21 @@ from soh_pylut.runtime.context import (
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
 
 
+def merge_trajectory_parts(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """合并双端点预测；按电池/循环去重，优先 x1，最后一个 x2 仅补齐轨迹。"""
+    arrays = {
+        key: np.concatenate([part[key] for part in parts]) for key in parts[0]
+    }
+    order = np.lexsort((
+        ~arrays["in_regression"], arrays["cycle_index"], arrays["battery_index"],
+    ))
+    keys = np.column_stack((
+        arrays["battery_index"][order], arrays["cycle_index"][order],
+    ))
+    keep = np.concatenate(([True], np.any(keys[1:] != keys[:-1], axis=1)))
+    return {key: values[order[keep]] for key, values in arrays.items()}
+
+
 class SOHTrajectoryCollector(Callback):
     """在原 Task 的评价路径中收集 pair 两端，用于完整的逐电池离线评价。"""
 
@@ -56,18 +71,7 @@ class SOHTrajectoryCollector(Callback):
 
     def trajectories(self) -> dict[str, np.ndarray]:
         """按电池和循环排序去重；重复端点优先保留 x1，末端 x2 只用于轨迹。"""
-        arrays = {
-            key: np.concatenate([part[key] for part in self.parts])
-            for key in self.parts[0]
-        }
-        order = np.lexsort((
-            ~arrays["in_regression"], arrays["cycle_index"], arrays["battery_index"],
-        ))
-        keys = np.column_stack((
-            arrays["battery_index"][order], arrays["cycle_index"][order],
-        ))
-        keep = np.concatenate(([True], np.any(keys[1:] != keys[:-1], axis=1)))
-        return {key: values[order[keep]] for key, values in arrays.items()}
+        return merge_trajectory_parts(self.parts)
 
 
 def evaluate_task(

@@ -1,0 +1,17 @@
+# @package _global_
+defaults:
+  - /train
+  - override /model: soh_asset
+  - override /data: soh_postcalibration
+  - override /task: soh_postcalibration
+  - override /callbacks:
+      - soh_postcalibration
+  - _self_
+run:
+  path: runs/postcalibration/training
+  experiment: soh_recovery
+  seed: 0
+trainer:
+  inference_mode: false
+execution:
+  post_fit_test: false

@@ -1,0 +1,21 @@
+_target_: soh_pylut.data.postcalibration.SOHCalibrationDataModule
+dataset_root: data/processed/hust_battery_v001
+method: ${task.method}
+profile: ${task.profile}
+label_unit: battery
+label_fraction: 1.0
+# null：有标签方法使用完整原 Val；Physics-only 不读取 Val 标签。
+validation_label_fraction: null
+view_seed: 0
+train_battery_count: null
+train_battery_indices: null
+battery_selection_seed: 0
+physics_scope: selected
+sampling_seed: ${run.seed}
+dataloader:
+  num_workers: ${runtime.dataloader.num_workers}
+  pin_memory: ${runtime.dataloader.pin_memory}
+  train:
+    batch_size: 512
+  val:
+    batch_size: 512

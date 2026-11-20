@@ -8,17 +8,17 @@ from torch.nn import functional as F
 
 
 def physics_outputs(
-    solution: nn.Module, dynamics: nn.Module, features: Tensor
+    solution: nn.Module, dynamics: nn.Module, features: Tensor, *, create_graph: bool = True,
 ) -> dict[str, Tensor]:
     """从 [B,H+1] 计算 u/u_x/u_t/F/f；末列是归一化循环坐标。
 
-    保留输入导数到解网络参数的计算图，以使 PDE 损失训练两个网络。
+    默认保留输入导数到解网络参数的计算图；离线验证可用 create_graph=False。
     支持外层 no_grad，不支持 inference_mode；普通评价无需调用它。
     """
     with torch.enable_grad():
         inputs = features.detach().clone().requires_grad_(True)
         u = solution(inputs)
-        gradient = torch.autograd.grad(u.sum(), inputs, create_graph=True)[0]
+        gradient = torch.autograd.grad(u.sum(), inputs, create_graph=create_graph)[0]
         u_x, u_t = gradient[:, :-1], gradient[:, -1:]
         dynamic = dynamics(torch.cat((inputs, u, u_x), dim=-1))
         return {"u": u, "u_x": u_x, "u_t": u_t, "F": dynamic, "f": u_t - dynamic}

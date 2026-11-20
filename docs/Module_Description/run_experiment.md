@@ -8,7 +8,7 @@
 实验配置 experiment.jobs
     → train job    → run_train
     → hpo job      → run_hpo → 多次 run_train
-    → compress job → run_compress → 可选 run_train
+    → compress job → run_compress（纯转换）
                          ↓
                   ExperimentResult
 ```
@@ -37,7 +37,7 @@
 | `src/soh_pylut/experiments/results.py`  | 初始任务记录、结果结构、快照组装与保存 |
 | `src/soh_pylut/runners/train.py`        | 执行单次训练，返回 `TrainResult`     |
 | `src/soh_pylut/runners/hpo.py`          | 执行一项搜索，返回 `HpoResult`       |
-| `src/soh_pylut/runners/compress.py`     | 执行一次压缩、可选微调与评价，返回压缩结果 |
+| `src/soh_pylut/runners/compress.py`     | 执行一次无训练压缩与可选评价，返回压缩结果 |
 | `src/soh_pylut/utils/config.py`         | Hydra 配置组合与普通字典转换           |
 | `src/soh_pylut/cli.py`                  | 命令参数、顶层配置组合及操作分发       |
 | `configs/experiment.yaml`                 | 公共默认实验配置                       |

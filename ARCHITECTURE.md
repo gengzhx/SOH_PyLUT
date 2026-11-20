@@ -44,11 +44,12 @@ CLI / Python 调用
     ├── 数据构建配置 → 数据构建流水线
     ├── 单次训练配置 → run_train
     ├── HPO 配置 → run_hpo → trial 配置 → run_train
-    ├── 压缩配置 → run_compress → 可选微调 → run_train
+    ├── 压缩配置 → run_compress（无训练转换）
+    ├── 后校准 workflow → run_postcalibration → run_train / 可选纯压缩转换 / 冻结评价
     └── 实验配置 → run_experiment
                       ├── train job    → run_train
                       ├── hpo job      → run_hpo → run_train
-                      └── compress job → run_compress → 可选微调 → run_train
+                      └── compress job → run_compress
 
 run_train → DataModule / Model / Task → Trainer → 本地结果 / Tracking
 ```
@@ -64,7 +65,8 @@ HPO 负责生成 trial 训练配置，实验编排负责组合各 job 的训练�
 | `cli.py`                     | 命令参数、配置组合、操作分发和终端输出                    | 具体训练逻辑                         |
 | `runners/train.py`           | 单次训练流程编排                                          | batch、模型输出、loss 和 metric 语义 |
 | `runners/hpo.py`             | 训练配置覆盖、Study 编排、objective 提取与 run_train 调用 | 独立训练循环与任务专属算法           |
-| `runners/compress.py`        | 模型剪枝、LUT 构建、量化、可选微调调度与冻结评价编排     | 独立训练循环                         |
+| `runners/compress.py`        | 无训练剪枝、LUT 构建、量化与可选冻结评价编排             | 训练和微调调度                       |
+| `runners/postcalibrate.py`   | 后校准训练调度、可选级联转换、资产冻结与完整评价         | 独立训练循环与损失实现               |
 | `runners/experiment.py`      | train/HPO/compress 任务清单的串行编排、配置覆盖与异常策略 | 独立训练、参数采样与任务专属算法     |
 | `runners/components.py`      | 组件实例化与依赖注入                                      | 训练循环                             |
 | `runners/trainer_factory.py` | 创建 Trainer、实例化 Callback、注入外部 Logger            | 创建 Logger 或 tracking 会话         |
@@ -181,6 +183,7 @@ Task
 | `training/`      | 单次训练入口与配方                |
 | `hpo/`           | 参数搜索方案                      |
 | `compression/`   | 压缩执行方案                      |
+| `postcalibration/` | 后校准阶段执行方案                 |
 | `experiment/`    | 训练、HPO 与压缩任务清单入口与方案 |
 | `workflow/`      | 跨阶段串联与结果汇总的编排配置     |
 | `data/`          | 数据读取、预处理和批处理          |
@@ -191,7 +194,9 @@ Task
 | `runtime/`       | 设备、精度和数据加载资源          |
 | `tracking/`      | 日志、指标和产物记录              |
 
-根级 `build_dataset.yaml`、`train.yaml`、`compress.yaml`、`experiment.yaml`、`hpo.yaml` 是可继承、可覆盖的公共默认配置。
+根级 `build_dataset.yaml`、`train.yaml`、`compress.yaml`、`postcalibrate.yaml`、
+`experiment.yaml`、`hpo.yaml` 是可继承、可覆盖的默认配置。后校准阶段当前由 workflow/Python
+调用，单次训练仍经 `dltrain`，不新增实验 job 类型。
 新增任务分别在 `dataset_build/`、`training/`、`compression/`、`experiment/`、`hpo/`、`workflow/` 下创建具名方案，继承默认主配置并覆盖差异，不为单个任务改写共享默认值。
 具名入口与组件组配置应明确区分，不能因位于同一目录就按同一种方式加载。
 组合语法、示例和当前消费接口见 [配置开发参考](docs/Module_Description/configuration.md)。
@@ -273,7 +278,7 @@ Task 只使用 Lightning 的日志接口，
 CLI → runners / data_build
 run_experiment → run_train / run_hpo / run_compress
 run_hpo → run_train
-run_compress → run_train
+run_postcalibration → run_train / run_compress
 runners → runtime / tracking / 组件
 Task → Model / Objective / 优化组件
 DataModule → Reader / Dataset / Transform / Collator

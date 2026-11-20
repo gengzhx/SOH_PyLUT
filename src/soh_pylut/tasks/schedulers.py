@@ -75,3 +75,14 @@ def build_pruning_lr(
         ) / peak
 
     return LambdaLR(optimizer, factor)
+
+
+def build_postcalibration_lr(
+    optimizer: Optimizer, total_epochs: int, warmup_epochs: int = 30,
+    warmup_lr: float = 0.002, final_lr: float = 0.0002,
+) -> LRScheduler:
+    """R32 q-only 校准也使用 epoch-1 索引，复用同一公式但采用校准配方的 LR。"""
+    return build_pruning_lr(
+        optimizer, total_epochs, warmup_epochs=warmup_epochs,
+        warmup_lr=warmup_lr, final_lr=final_lr,
+    )

@@ -12,7 +12,8 @@ PIKAN，并将其接入现有 `run_train` 和串行实验编排。参考来源�
 损失系数搜索、多 seed 训练及逐电池完整轨迹/拐点评价见
 [正式基线实验](baseline_experiment.md)。代码和配方可用不代表正式矩阵已经运行，
 本文不覆盖压缩；剪枝、LUT 与量化已在
-[模型压缩组件](model_compression.md) 实现，LUT 后校准仍未实现。
+[模型压缩组件](model_compression.md) 实现；剪枝微调与 LUT 校准见
+[后校准组件](lut_postcalibration.md)。
 
 SOH 数据使用本项目已有的电池级划分及离线逐 CSV 归一化，不复刻参考的
 pair 级划分。默认配方和原论文数字不能直接构成同协议对比。

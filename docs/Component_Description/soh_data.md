@@ -10,7 +10,8 @@
 SOH 通过现有 Adapter 接口接入，不修改公共 Builder；`dataset.yaml` 和
 `statistics.yaml` 仍由 Builder 写入。构建交付是已归一化的 pair 数组；
 `SOHPairDataset` 已接入通用 DataModule，见 [SOH 六模型](soh_models.md)。
-当前不包含专用 DataModule、完整轨迹视图或后校准数据权限视图。
+基础训练使用通用 DataModule；完整轨迹评价见 [基线实验](baseline_experiment.md)，
+标签预算与专用权限视图见 [后校准组件](lut_postcalibration.md)。
 
 ## 2. 源码与调用关系
 

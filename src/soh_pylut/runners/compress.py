@@ -1,9 +1,8 @@
-"""R32 语义的剪枝、可选微调、LUT 与量化压缩执行器；微调训练复用 run_train。"""
+"""不含训练的剪枝、LUT 采样与量化；精度恢复由 Postcalibration 负责。"""
 
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -15,7 +14,6 @@ from soh_pylut.compression.artifacts import (
     load_model_asset,
     replace_solution_config,
     save_model_asset,
-    state_hash,
 )
 from soh_pylut.compression.domains import trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut
@@ -26,7 +24,6 @@ from soh_pylut.evaluation.compression import evaluate_solution
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.loading import initialize_model
 from soh_pylut.runners.components import build_model
-from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import RepositoryContext, prepare_run, require_repository_root
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
@@ -36,6 +33,20 @@ from soh_pylut.utils.io import file_hashe, read_yaml, write_csv, write_yaml
 def _source_configuration(
     cfg: dict[str, Any], repository: RepositoryContext,
 ) -> tuple[dict[str, Any], Path]:
+    if cfg["source"].get("manifest_path"):
+        if cfg["source"].get("checkpoint"):
+            raise ValueError("provide source.manifest_path or source.checkpoint, not both")
+        path = resolve_under_root(
+            repository.root, cfg["source"]["manifest_path"], allowed_root=RUNS_ROOT,
+            field="source.manifest_path", allow_absolute=repository.allow_absolute_paths,
+        )
+        manifest = read_yaml(path)
+        if cfg["source"].get("dataset_root") is None:
+            raise ValueError("source.dataset_root is required for asset conversion")
+        return {
+            "model": manifest["model"],
+            "data": {"dataset_root": cfg["source"]["dataset_root"]},
+        }, path
     source_cfg = to_plain_dict(compose_config(
         repository.root / "configs",
         config_name=cfg["source"]["training_config"],
@@ -58,16 +69,21 @@ def validate_compression_config(
 ) -> dict[str, Any]:
     """仅校验源配置、checkpoint 及矩阵维度，不创建运行目录。"""
     repository = context if context is not None else require_repository_root()
+    if "finetune" in cfg:
+        raise ValueError("compression no longer trains; use Postcalibration instead of finetune")
     _, checkpoint = _source_configuration(cfg, repository)
     if not checkpoint.is_file():
         raise FileNotFoundError(checkpoint)
     settings = cfg["compression"]
-    parents = len(settings["retention_percentages"])
+    parents = 1 if cfg["source"].get("manifest_path") else len(settings["retention_percentages"])
     return {
         "source": str(checkpoint),
         "parents": parents,
-        "lut_members": parents * len(settings["resolutions"]) * (1 + len(settings["quantization_bits"])),
-        "finetune_enabled": cfg["finetune"]["enabled"],
+        "lut_members": (
+            0 if settings["stage"] == "prune"
+            else parents * len(settings["resolutions"]) * (1 + len(settings["quantization_bits"]))
+        ),
+        "stage": settings["stage"],
         "evaluation_split": cfg["evaluation"]["split"],
     }
 
@@ -101,12 +117,12 @@ def _provenance(
         repository.root / "src/soh_pylut/evaluation/compression.py",
         repository.root / "src/soh_pylut/data_build/storage.py",
         repository.root / "src/soh_pylut/runners/compress.py",
-        repository.root / "configs/training/soh_pruned_pikan.yaml",
         repository.root / "workflows/compression/run.py",
     ]
     return {
-        "source_checkpoint": str(checkpoint),
-        "source_checkpoint_sha256": file_hashe(checkpoint),
+        "source": str(checkpoint),
+        "source_sha256": file_hashe(checkpoint),
+        "source_type": "asset" if cfg["source"].get("manifest_path") else "checkpoint",
         "reconstruction_training_config": cfg["source"]["training_config"],
         "original_training_config_verified": False,
         "dataset_root": str(dataset),
@@ -143,46 +159,6 @@ def _compute_pruning_masks(
     return widths, masks
 
 
-def _fine_tune(
-    cfg: dict[str, Any],
-    repository: RepositoryContext,
-    asset: Path,
-    model_cfg: dict[str, Any],
-    dataset: Path,
-    output: Path,
-) -> tuple[torch.nn.Module, dict[str, Any]]:
-    asset_arg = (
-        str(asset.relative_to(repository.root))
-        if asset.is_relative_to(repository.root)
-        else str(asset)
-    )
-    dataset_arg = (
-        str(dataset.relative_to(repository.root))
-        if dataset.is_relative_to(repository.root)
-        else str(dataset)
-    )
-    overrides = [
-        *cfg["finetune"]["overrides"],
-        f"model.manifest_path={json.dumps(asset_arg)}",
-        f"data.dataset_root={json.dumps(dataset_arg)}",
-        "execution.post_fit_test=false",
-        "run.ckpt_path=null",
-    ]
-    training_cfg = to_plain_dict(compose_config(
-        repository.root / "configs",
-        config_name=cfg["finetune"]["training_config"],
-        overrides=overrides,
-    ))
-    write_yaml(output / "training_config.yaml", training_cfg)
-    result = run_train(training_cfg, context=repository)
-    write_yaml(output / "training_result.yaml", result)
-    model = initialize_model(
-        build_model(model_cfg), result["best_checkpoint"], checkpoint_prefix="model.",
-    )
-    model.dynamical_F.requires_grad_(False)
-    return model, result
-
-
 def _generate_compressed_assets(
     run_path: Path,
     source: torch.nn.Module,
@@ -191,11 +167,8 @@ def _generate_compressed_assets(
     masks: dict[float, tuple[tuple[int, int, int], ...]],
     train_x1: torch.Tensor,
     cfg: dict[str, Any],
-    repository: RepositoryContext,
     checkpoint: Path,
-    dataset: Path,
     provenance: dict[str, Any],
-    ddmm_hash: str,
 ) -> dict[str, Any]:
     settings = cfg["compression"]
     device = settings["device"]
@@ -218,7 +191,10 @@ def _generate_compressed_assets(
             model,
             model_cfg,
             kind=kind,
-            provenance={**provenance, "parent_asset": parent},
+            provenance={
+                **provenance, "parent_asset": parent, "retention": retention,
+                "resolution": resolution, "bitwidth": bitwidth,
+            },
         )
         members.append({
             "id": key,
@@ -231,40 +207,47 @@ def _generate_compressed_assets(
         })
         return manifest
 
-    save_member("dense", source, source_model_cfg, "dense")
-    for retention in settings["retention_percentages"]:
-        edges = masks[float(retention)]
-        key = f"M{retention:g}"
-        parent_dir = run_path / "parents" / key
-        parent_dir.mkdir(parents=True)
-        write_yaml(parent_dir / "mask.yaml", {
-            "retention": retention,
-            "active_edges": [list(edge) for edge in edges],
-            "layer_counts": [sum(edge[0] == layer for edge in edges) for layer in range(len(widths) - 1)],
-            "importance": "battery_macro_mean_absolute_full_phi",
-            "endpoint_deduplication": "battery_index_plus_exact_feature_bytes",
-            "canonical_order": "layer_destination_source",
-        })
-        compact = CompactKAN.from_dense(source.solution_u, edges)
-        parent = _bundle(source, compact)
-        parent_cfg = replace_solution_config(source_model_cfg, compact)
-        parent_key = f"{key}_prefinetune"
-        parent_asset = save_member(
-            parent_key, parent, parent_cfg, "pruned_prefinetune",
-            retention=retention, reference="dense", parent=str(checkpoint),
-        )
-        if cfg["finetune"]["enabled"] and retention < 100:
-            parent, training_result = _fine_tune(
-                cfg, repository, parent_asset, parent_cfg, dataset, parent_dir,
-            )
-            if state_hash(parent.dynamical_F) != ddmm_hash:
-                raise ValueError("DDMM changed during compact fine-tuning")
-            parent_key = f"{key}_finetuned"
+    parents = []
+    if isinstance(source.solution_u, CompactKAN):
+        if settings["stage"] != "lut":
+            raise ValueError("compact source assets require compression.stage=lut")
+        inherited = read_yaml(checkpoint).get("provenance", {})
+        retention = inherited.get("retention")
+        key = f"M{retention:g}" if retention is not None else "compact"
+        parents.append((key, source, source_model_cfg, checkpoint, retention))
+    else:
+        if settings["stage"] not in ("all", "prune"):
+            raise ValueError("dense sources require compression.stage=all or prune")
+        save_member("dense", source, source_model_cfg, "dense")
+        for retention in settings["retention_percentages"]:
+            edges = masks[float(retention)]
+            key = f"M{retention:g}"
+            parent_dir = run_path / "parents" / key
+            parent_dir.mkdir(parents=True)
+            write_yaml(parent_dir / "mask.yaml", {
+                "retention": retention,
+                "active_edges": [list(edge) for edge in edges],
+                "layer_counts": [sum(edge[0] == layer for edge in edges) for layer in range(len(widths) - 1)],
+                "importance": "battery_macro_mean_absolute_full_phi",
+                "endpoint_deduplication": "battery_index_plus_exact_feature_bytes",
+                "canonical_order": "layer_destination_source",
+            })
+            compact = CompactKAN.from_dense(source.solution_u, edges)
+            parent = _bundle(source, compact)
+            parent_cfg = replace_solution_config(source_model_cfg, compact)
+            parent_key = f"{key}_prefinetune"
             parent_asset = save_member(
-                parent_key, parent, parent_cfg, "pruned_finetuned",
-                retention=retention, reference=f"{key}_prefinetune",
-                parent=training_result["best_checkpoint"],
+                parent_key, parent, parent_cfg, "pruned_prefinetune",
+                retention=retention, reference="dense", parent=str(checkpoint),
             )
+            parents.append((key, parent, parent_cfg, parent_asset, retention))
+
+    for key, parent, parent_cfg, parent_asset, retention in parents:
+        parent_dir = run_path / "parents" / key
+        parent_dir.mkdir(parents=True, exist_ok=True)
+        if settings["stage"] == "prune":
+            continue
+        parent_key = f"{key}_prefinetune" if masks else None
         parent = parent.to(device).eval()
         domains = trace_domains(
             parent.solution_u, train_x1, settings["chunk_size"],
@@ -311,7 +294,7 @@ def _generate_compressed_assets(
             "manifest_sha256": file_hashe(member["manifest"]),
             "weights_sha256": read_yaml(member["manifest"])["weights"]["sha256"],
         } for member in members],
-        "source_checkpoint_sha256": provenance["source_checkpoint_sha256"],
+        "source_sha256": provenance["source_sha256"],
     }
     write_yaml(run_path / "frozen_models.yaml", frozen)
     return frozen
@@ -325,6 +308,8 @@ def _evaluate_members(
     device: str,
 ) -> list[dict[str, Any]]:
     evaluation_cfg = cfg["evaluation"]
+    if not evaluation_cfg.get("enabled", True):
+        return []
     split = evaluation_cfg["split"]
     evaluation = {
         key: torch.from_numpy(value[:cfg["limits"]["evaluation_pairs"]])
@@ -377,12 +362,14 @@ def run_compress(
     *,
     context: RepositoryContext | None = None,
 ) -> dict[str, Any]:
-    """显式源 checkpoint → 规范 mask → 紧凑父模型 → Float/量化资产 → 冻结后评价。
+    """显式 checkpoint/紧凑资产 → 纯压缩转换 → 冻结后可选评价。
 
-    不自动搜索历史模型，不使用 Test 选择 M/R/B；finetune 默认关闭，M100 永不微调。
+    不训练，不自动搜索历史模型，不使用 Test 选择 M/R/B。
     零训练转换只读取 train 的必要输入；评价 split 在全部成员冻结后才打开。
     """
     repository = context if context is not None else require_repository_root()
+    if "finetune" in cfg:
+        raise ValueError("compression no longer trains; use Postcalibration instead of finetune")
     if cfg["run"].get("ckpt_path") is not None:
         raise ValueError("compression creates a new run; use source.checkpoint, not run.ckpt_path")
     source_cfg, checkpoint = _source_configuration(cfg, repository)
@@ -398,11 +385,17 @@ def run_compress(
     try:
         settings = cfg["compression"]
         device = settings["device"]
-        source = initialize_model(
-            build_model(source_cfg["model"]), checkpoint, checkpoint_prefix="model.",
-        ).to(device).eval()
-        ddmm_hash = state_hash(source.dynamical_F)
+        if cfg["source"].get("manifest_path"):
+            source, source_manifest = load_model_asset(checkpoint, device=device)
+        else:
+            source = initialize_model(
+                build_model(source_cfg["model"]), checkpoint, checkpoint_prefix="model.",
+            ).to(device)
+            source_manifest = None
+        source.eval()
         provenance = _provenance(repository, checkpoint, dataset, cfg)
+        if source_manifest is not None:
+            provenance["upstream_provenance"] = source_manifest.get("provenance", {})
         write_yaml(run.path / "provenance.yaml", provenance)
 
         train = {
@@ -411,7 +404,10 @@ def run_compress(
                 dataset, "train", ("x1", "x2", "battery_index"),
             ).items()
         }
-        widths, masks = _compute_pruning_masks(source.solution_u, train, settings, run.path)
+        if isinstance(source.solution_u, CompactKAN):
+            widths, masks = list(source.solution_u.widths), {}
+        else:
+            widths, masks = _compute_pruning_masks(source.solution_u, train, settings, run.path)
         frozen = _generate_compressed_assets(
             run.path,
             source,
@@ -420,23 +416,21 @@ def run_compress(
             masks,
             train["x1"],
             cfg,
-            repository,
             checkpoint,
-            dataset,
             provenance,
-            ddmm_hash,
         )
         rows = _evaluate_members(run.path, frozen, dataset, cfg, device)
         split = cfg["evaluation"]["split"]
         result.update({
             "status": "success",
-            "member_count": len(rows),
-            "members": rows,
-            "evaluation_npz_sha256": file_hashe(dataset / split / f"{split}.npz"),
-            "finetune_enabled": cfg["finetune"]["enabled"],
+            "member_count": len(frozen["members"]),
+            "members": rows if rows else frozen["members"],
+            "evaluation_npz_sha256": (
+                file_hashe(dataset / split / f"{split}.npz") if rows else None
+            ),
             "counts": {
-                kind: sum(row["kind"] == kind for row in rows)
-                for kind in sorted({row["kind"] for row in rows})
+                kind: sum(row["kind"] == kind for row in frozen["members"])
+                for kind in sorted({row["kind"] for row in frozen["members"]})
             },
         })
         write_yaml(run.path / "compression_result.yaml", result)

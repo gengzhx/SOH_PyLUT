@@ -90,6 +90,29 @@
 | `experiments/r32_s02_engine.py` | `77d87f77f7530381851c3f94b5535d3570d6e9beb6ba15a212f649ed09ca157a` |
 | `lut/r32_s03.py` | `48f9f036c99a4428654f3b5309795d1bafc93cf6e7ed1dc0aec8809a706fbb97` |
 
+### `external-phylut-postcalibration` — 剪枝与量化后校准行为参考
+
+- 本地路径：`reference_code/external/PhyLUT-SOH`
+- 主要能力：S02 冻结 DDMM 的连续剪枝微调；S04/S06 双端点监督、冻结 DDMM PDE、q-only 硬前向训练、投影、方法自身验证目标、零标签访问隔离和固定电池预算。
+- 关键入口：`src/phylut_soh/experiments/r32_s02_engine.py`、`r32_s04.py`、`r32_s04_engine.py`、`r32_s06.py`，以及 `src/phylut_soh/contracts/r32_s04.py`；LR 复用 `experiments/r32_s01_engine.py:scheduled_lr`。
+- 来源：用户提供的本地 PhyLUT-SOH 项目；外部发布 URL 为 `UNKNOWN`。
+- 固定版本：`252a5751eadaf3baa0620a23d29d5417abcd57d1`，本地实际采用内容由下表 SHA-256 绑定。
+- 许可证：`UNKNOWN`；独立组织行为实现，不导入参考包、不复制独立训练引擎，再分发许可仍待确认。
+- 对应阶段或用途：本项目后校准 Task、数据视图、配方、校准阶段编排与 CPU fixture 工程验证。
+- 推荐参考模块：`data/{views,postcalibration}.py`、`tasks/{postcalibration_task,schedulers}.py`、`runners/postcalibrate.py`。
+- 不适用范围：不复制历史矩阵/固定电池数量、治理编号、独立 epoch 引擎、测试反馈、scale 联合 QAT、物理锚点、额外负对照或历史性能数字。
+- 已知限制：本项目 Train/Val 为整电池隔离，不能复用参考同一开发电池的跨角色名单；端点标签比例是本项目扩展。紧凑模型少标签/零标签也是扩展；原剪枝 loss/选模与量化校准 loss/选模分别保留，不能统一宣称完全相同算法。
+- 检查状态：2026-11-20，已核对双端点损失、PDE、投影、验证目标、epoch-1 LR 和标签访问路径；工程证据见后校准组件文档，正式恢复结论与许可确认仍为 `PENDING`。
+
+关键源码摘要（路径相对于 `src/phylut_soh/`）：
+
+| 路径 | SHA-256 |
+| --- | --- |
+| `experiments/r32_s04.py` | `e91e2d616ab619474e7dd691b1dad826e875d61036d29b896b9e8ee1049931f3` |
+| `experiments/r32_s04_engine.py` | `1a5a60316ce2b91e7e5762e558a0fb017bc733208981256682398382abe6a720` |
+| `experiments/r32_s06.py` | `557d22ad5c3f3c20520ff4ed4a60a1ce45b9275d57d15364785eb82c7db20ef4` |
+| `contracts/r32_s04.py` | `99e82ec72c5eb3e89b07b97d5be50e040ccc1b67b97334e361250fd66e578db0` |
+
 ### `external-lut-kan-primitives` — LUT-KAN 小函数组织参考
 
 - 本地路径：`reference_code/external/PhyLUT-SOH/reference_code/external/lut-kan`

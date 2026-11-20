@@ -21,6 +21,7 @@ def representation_cost(solution: CompactKAN | LUTKAN) -> dict[str, int | str | 
         "active_edge_count": active,
         "graph_bytes": graph_bytes,
         "parameter_bytes": parameters,
+        "parameter_count": sum(parameter.numel() for parameter in solution.parameters()),
         "runtime_state_bytes": tensor_bytes(solution),
         "lookup_count_per_sample": 0,
     }

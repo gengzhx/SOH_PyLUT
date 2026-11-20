@@ -4,9 +4,12 @@ run:
   ckpt_path: null
 source:
   checkpoint: null
+  manifest_path: null
+  dataset_root: null
   training_config: training/soh_pikan
   overrides: []
 compression:
+  stage: all
   device: cpu
   num_threads: 1
   chunk_size: 2048
@@ -17,6 +20,10 @@ compression:
     margin_fraction: 0.02
     margin_floor: 0.0001
 evaluation:
+  enabled: true
   split: val
   batch_size: 512
   oracle_samples: 64
+limits:
+  train_pairs: null
+  evaluation_pairs: null

@@ -1,0 +1,4 @@
+# @package _global_
+defaults:
+  - /postcalibration/soh_pikan
+  - _self_

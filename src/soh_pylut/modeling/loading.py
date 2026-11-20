@@ -5,6 +5,8 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from soh_pylut.utils.io import file_hashe
+
 
 def initialize_model(
     model: nn.Module, weights_path: str | Path, checkpoint_prefix: str | None = None,
@@ -34,4 +36,5 @@ def load_asset_model(
     from soh_pylut.compression.artifacts import load_model_asset
 
     model, _ = load_model_asset(manifest_path, device=device)
+    model._source_asset_sha256 = file_hashe(manifest_path)
     return model

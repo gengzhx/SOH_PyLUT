@@ -13,8 +13,11 @@
 SOH Dataset、六模型、物理 Task、正式配方和最佳 checkpoint 综合评价已实现。
 HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损失权重搜索、独立 seed 训练和
 冻结后的逐电池拐点评价；完整正式训练矩阵与性能结论仍需实际计算确认。
-R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、压缩资产和
-冻结评价已实现，并完成数值对照及 CPU/单 GPU 工程验证；正式压缩矩阵与恢复结论仍待评价。
+R32 语义的活动边剪枝、Float/B4/B8/B16 LUT、压缩资产和冻结评价已实现。
+Compression 已收敛为纯转换，剪枝微调统一迁入 Postcalibration；该阶段支持
+三位宽数据/物理/零标签校准、电池/循环端点预算、精确训练电池选择与双池范围控制、
+可选级联重新采样及完整回归/拐点评价。
+后校准已完成 CPU fixture 工程闭环，正式矩阵与恢复结论仍待实际计算。
 本文其余 SOH 目标架构尚未整体实现，
 未明确列为当前实现的目录、模块和导出格式仍为规划，不代表验证已经通过。
 按实际开发需要逐步创建文件，不预先填充空目录、空组件或占位文档。
@@ -24,7 +27,7 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
 | 公共执行 | 已有数据构建、`run_train`、HPO 和串行 train/HPO 实验编排实现 | 继续复用，不建立第二套训练主干 |
 | 数据构建 | 四源适配器、XJTU/HUST 配置组；四源 fixture 通过，真实 XJTU 读回与内存重现已验证 | 按需求补充其他来源方案与全量验证 |
 | 训练数据与模型 | SOH pair、六模型、物理训练及活动边紧凑/Float/量化 LUT 表示 | 执行正式矩阵，独立判断收敛、恢复与压缩效果 |
-| 阶段处理 | 已有 baseline workflow 与 `runners/compress.py`（可通过 `dlrun` 的 `compress` job 或 `workflows/compression/run.py` 调用）；基础训练和剪枝微调复用 `run_train` | 后校准等阶段按需增加入口 |
+| 阶段处理 | baseline、纯转换 compression 与 postcalibration workflow；所有训练复用 `run_train` | 按实际实验预算组织正式矩阵 |
 | 论文数据与资产 | 已有 `record/data/`、`record/artifacts/` 等目录 | 建立显式导出、来源关联和后续复用约定 |
 
 实现存在不等于所有配置组合均已通过验证，框架支持范围以
@@ -40,8 +43,8 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
 | --- | --- | --- |
 | 0 数据处理与创建 | XJTU、TJU、MIT、HUST 数据清洗、统一字段、固定划分和数据版本构建 | `data/processed/` 下可用于训练的数据集 |
 | 1 基础模型复现 | 六模型及功能验证已接入；正式训练与性能评价单独配置和确认 | 基础模型、训练配方和复现评价数据 |
-| 2 压缩方法复现 | 结构化剪枝、剪枝前后评价、微调、LUT 构建和量化 | 紧凑模型、LUT、量化表示及成本数据 |
-| 3 后校准训练复现 | 数据与物理后校准、标签预算和少电池场景 | 后校准模型资产和恢复效果数据 |
+| 2 压缩方法复现 | 结构化剪枝、LUT 构建与量化等无训练转换 | 紧凑模型、LUT、量化表示及成本数据 |
+| 3 后校准训练复现 | 剪枝与量化模型数据/物理/零标签校准、标签预算、冻结后回归与拐点评价 | 后校准模型资产和完整恢复效果数据 |
 | 4 论文实验复现 | 对比、消融、负对照、机制、动力学与统计分析 | 论文数据、图表和分析说明 |
 
 行为复现以本地 PhyLUT-SOH 参考项目的 R32 路线实现为依据，
@@ -88,9 +91,14 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
     → runs/ 中的训练现场与结果
 
 基础或压缩模型资产 + 配置 + 指定训练数据视图
-    → run_compress（或通过 dlrun / workflows/compression/）调用 compression/、modeling/ 和可选 run_train
+    → run_compress（或通过 dlrun / workflows/compression/）调用 compression/、modeling/，不训练
     → runs/ 中的转换结果
     → 显式导出至 record/artifacts/
+
+紧凑/量化资产 + 固定标签视图
+    → workflows/postcalibration/ → run_postcalibration → run_train
+    → 可选从校准后的紧凑父资产重新调用纯压缩转换及 LUT 校准
+    → 冻结全部资产 → 完整 Val/Test 回归、逐电池轨迹与拐点评价
 
 冻结模型资产 + 指定评价数据与协议
     → workflows/evaluation/ 调用 evaluation/
@@ -108,9 +116,10 @@ R32 语义的活动边剪枝、可选冻结 DDMM 微调、Float/B4/B8/B16 LUT、
 workflow 在搜索结束后传递最优系数并展开最终 seed 训练，不修改公共 runner，
 再通过 `workflows/baseline/report.py` 编排 `evaluation/trajectory.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
 压缩已通过 `src/soh_pylut/runners/compress.py`（支持 `dlrun` 的 `type: compress` job 与 `workflows/compression/run.py` 薄入口）接入 `compression/modeling/evaluation`，
-零训练转换按明确 split 读取输入；可选微调复用 `training/soh_pruned_pikan`（`model/soh_asset` 加载自包含资产，支持 `dltrain` 独立启动）并调用 `run_train`，全部资产冻结后才评价。
+零训练转换按明确 split 读取输入。剪枝微调配方 `training/soh_pruned_pikan`
+保留独立 `dltrain` 能力，但调度和数据权限已归后校准阶段；全部最终资产冻结后才评价。
 研究 bundle 保存完整 DDMM 和自包含的模型配置/权重，量化表使用真实整数编码落盘；
-当前自动保存至 runs，不自动导出 record。LUT 后校准、论文归档及统一 record 资产索引仍为目标。
+当前自动保存至 runs，不自动导出 record。LUT 后校准已实现，论文归档及统一 record 资产索引仍为目标。
 具体协议、B16 数值边界、PyTorch 边界梯度和支持范围见
 [模型压缩](docs/Component_Description/model_compression.md)。SOH 六模型的激活、初始化、损失和
 优化语义已独立对齐，组件及验证边界见 [SOH 六模型](docs/Component_Description/soh_models.md)。
@@ -171,7 +180,8 @@ src/soh_pylut/
 │   ├── datasets.py                 # 已实现：SOH 相邻 pair；单循环/轨迹视图按需扩展
 │   ├── transforms.py
 │   ├── collate.py
-│   └── views.py                    # 规划：标签预算、无标签和少电池视图
+│   ├── views.py                    # 已实现：固定电池/循环端点标签授权视图
+│   └── postcalibration.py          # 已实现：不读 Test 的双池训练 DataModule
 ├── modeling/
 │   ├── adapters.py                 # 已实现：张量网络到字典 I/O 的轻量适配
 │   ├── loading.py                  # 已实现：显式完整权重初始化，不恢复 optimizer
@@ -192,7 +202,7 @@ src/soh_pylut/
 │   ├── physics_task.py
 │   ├── metrics.py                  # 已实现：样本级回归统计
 │   ├── schedulers.py               # 已实现：参考 warmup/cosine 语义
-│   ├── postcalibration_task.py
+│   ├── postcalibration_task.py     # 已实现：剪枝及量化校准，冻结 DDMM
 │   └── losses.py                   # 已实现：PINN/PIKAN 输入自动微分与 pair 物理损失
 ├── compression/
 │   ├── pruning.py                  # 重要性、mask 和紧凑图转换
@@ -210,7 +220,7 @@ src/soh_pylut/
 │   ├── dynamics.py
 │   ├── statistics.py
 │   └── export.py
-├── runners/                        # 保留 train/HPO/compress/experiment 公共主干
+├── runners/                        # train/HPO/compress/postcalibrate/experiment 编排
 ├── experiments/                    # 保留实验结果能力
 ├── runtime/
 ├── tracking/
@@ -256,10 +266,10 @@ workflows/
 │   ├── run.py                      # 已实现：搜索、独立 seed 训练、冻结与统一评价
 │   └── summarize.py
 ├── compression/
-│   └── run.py                      # 已实现：剪枝/可选微调/LUT/量化/冻结评价
+│   └── run.py                      # 已实现：无训练剪枝/LUT/量化/可选冻结评价
 ├── postcalibration/
-│   ├── prepare_views.py            # 固定标签预算和电池子集
-│   └── run.py
+│   ├── prepare_views.py            # 已实现：固定标签预算摘要，不训练
+│   └── run.py                      # 已实现：训练、可选级联与阶段内性能/拐点评价
 ├── evaluation/
 │   ├── regression.py
 │   ├── dynamics.py
@@ -284,7 +294,9 @@ workflows/
 
 当前 `run_experiment` 已支持串行 `train`、`hpo`、`compress` job，但仍不支持通用任务依赖图和自动多 seed 矩阵展开。
 多阶段串联、跨阶段交接（如搜索结果向多 seed 训练传递）及论文统计导出由 `workflows/` 组织；
-压缩执行本身已下沉至包内 `runners/compress.py`，使单次压缩与剪枝微调分别可通过 `dlrun` 与 `dltrain` 独立启动。
+压缩执行本身位于包内 `runners/compress.py`，只做无训练转换。
+后校准阶段由 `workflows/postcalibration/run.py` 调用 `runners/postcalibrate.py`；
+单次剪枝/量化校准仍可通过 `dltrain` 独立启动，不扩展通用 job 依赖机制。
 当前编排行为见 [run_experiment 模块文档](docs/Module_Description/run_experiment.md)。
 
 ## 7. 配置组织与参数归属
@@ -300,15 +312,16 @@ workflows/
 | 配置位置 | 目标职责与示例 |
 | --- | --- |
 | `dataset_build/` | 已有 XJTU、HUST 组配置；SOH 通过 source.dataset/root 选择来源，split.train/val/test 和 seed 决定电池划分 |
-| `data/` | 已有 `soh_hust_pairs.yaml`；其他来源、权限视图和后校准方案按需求扩展 |
+| `data/` | `soh_hust_pairs.yaml` 负责基础训练，`soh_postcalibration.yaml` 负责标签授权与双池训练 |
 | `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 与自包含资产加载（`soh_asset.yaml`）的接口适配 |
-| `task/` | 已有 SOH common/regression/physics 配置；后校准策略仍为目标 |
-| `training/` | 已有六个 `soh_<model>.yaml` 及独立可运行的 `soh_pruned_pikan.yaml`（通过 `model.manifest_path` 注入资产）；后校准配方仍为目标 |
+| `task/` | SOH common/regression/physics 与 postcalibration 目标、优化及选择配置 |
+| `training/` | 六模型配方及 `soh_pruned_pikan`、`soh_lut_postcalibration`；后两者显式注入 model.manifest_path |
 | `hpo/` | 已有 PINN/PIKAN 的 49 组损失权重网格，按验证 MSE 选参 |
-| `compression/` | 已有 `soh_pikan.yaml`（继承 `/compress`）；声明源、M/R/B、域留白、资源、可选微调与评价角色 |
+| `compression/` | `soh_pikan.yaml` 继承 `/compress`；声明源、纯转换子阶段、M/R/B、域、资源和可选评价 |
+| `postcalibration/` | `soh_pikan` 与 `soh_few_battery`；声明资产、方法、训练电池数量/编号及选择 seed、标签比例、双池范围、级联及完整评价 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
 | `experiment/` | 纯 `dlrun` 实验清单：`soh_baseline.yaml`（六模型训练）、`soh_loss_search.yaml`（两项 HPO）、`soh_compression.yaml`（压缩 job） |
-| `workflow/` | 跨阶段工作流编排配置：`soh_baseline.yaml`（整合搜索与多 seed 展开及评价）、`soh_compression.yaml` |
+| `workflow/` | `soh_baseline`、`soh_compression`、`soh_postcalibration` 阶段入口 |
 | `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |
 | `runtime/`、`tracking/` | 运行资源、设备精度和记录方式 |
 
@@ -372,8 +385,13 @@ split 内电池轨迹编号直接位于 NPZ 的 battery_index 字段。
   当前只保存方法摘要，不保存极值，不能伪装成 train-only 或宣称在线可用。
 - `dataset.yaml` 保存配置和输出文件摘要，不包含来源 CSV 摘要、各角色电池名单或代码版本；
   `statistics.yaml` 保存训练电池/pair 数量与已归一化摘要，不是标准化参数集。
-- 严格无标签视图、Test 访问封存和固定子集仍为后续要求；当前 Reader 一次读取三个角色的标签。
-  后续不能以读取标签后将损失权重设为零代替访问隔离，也不应重新改变原始 split。
+- 基础训练 Reader 仍一次读取三个角色。后校准专用 DataModule 只读取 Train/Val；
+  零标签路径不索引 y，监督路径按固定电池/端点权限提供标签，Test 只在资产冻结后评价。
+  训练可先按精确数量或显式 battery_index 选电池，默认将监督/物理池共同限制在该集合，
+  也可显式使用完整 Train 物理池作少标签对照。Train 选择不作用于原 Val/Test；
+  有标签方法默认以完整 Val 选模，零标签方法只读取原 Val 输入。
+  非零预算的准备过程会读取 split 整块 y 数组，但不将未授权真实值传给训练；
+  预算只描述当前校准步骤，不包括预训练或上游恢复，详见后校准组件。
 
 训练数据集仍保存在 `data/processed/`，不因增加 `record/` 归档修改现有数据根目录或路径保护。
 具体数组契约、归一化范围、读取接口及验证边界见

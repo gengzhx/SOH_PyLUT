@@ -77,7 +77,8 @@ Task 的 `optimizer` 是 `solution`、`dynamics` 两个 `_partial_` 工厂的映
 `dynamics: null` 时只创建解网络优化器，并将 DDMM 参数冻结；
 DDMM 前向仍参与自动微分，不能用 `no_grad` 切断到解网络的物理梯度。
 模型容器也支持 `freeze_dynamics=true`，使紧凑/LUT 资产重建时保留冻结语义。
-基础模型默认不冻结；剪枝微调接入见 [模型压缩](model_compression.md)。
+基础模型默认不冻结；剪枝微调已归 [后校准组件](lut_postcalibration.md)，
+使用独立的后校准 Task 与数据权限视图，公共物理计算仍复用本组件。
 `lr_schedule` 只绑定解网络优化器。
 
 每个训练 batch：

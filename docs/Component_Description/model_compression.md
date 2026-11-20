@@ -11,10 +11,10 @@
 不导入参考包、不复制其训练引擎，也不把历史数字当作本项目验收阈值。
 本项目继续使用已有电池级划分；算法复现不意味着数据协议与历史指标复现。
 
-支持零训练转换、可选剪枝微调、冻结后单角色评价、自包含资产保存/重载。
-不包括 LUT 后校准训练流程、MCU 部署、nibble 打包、硬件耗时/Flash/RAM 声明、
-多源实验矩阵或自动选取最佳 M/R/B。STE 和投影函数为后续后校准提供基础算子，
-不表示后校准阶段已经实现。
+支持零训练转换、从紧凑资产重新采样、冻结后单角色可选评价、自包含资产保存/重载。
+剪枝微调与 LUT 校准统一迁移至 [后校准阶段](lut_postcalibration.md)，Compression
+不再调用训练，旧 `finetune` 配置显式报错。不包括 MCU 部署、nibble 打包、
+硬件耗时/Flash/RAM 声明、多源实验矩阵或自动选取最佳 M/R/B。
 
 ## 2. 文件与调用关系
 
@@ -31,24 +31,28 @@
 | `src/soh_pylut/modeling/loading.py`                   | 显式完整权重与压缩资产模型加载，与恢复原训练分离       |
 | `src/soh_pylut/compression/{artifacts,cost}.py`       | 资产配置/权重/摘要与张量成本口径                       |
 | `src/soh_pylut/evaluation/compression.py`             | 复用 SOHRegressionMetric 的样本指标及数值诊断          |
-| `src/soh_pylut/runners/compress.py`                   | 压缩主执行器：转换、可选调用 `run_train` 微调、冻结、评价 |
+| `src/soh_pylut/runners/compress.py`                   | 纯转换主执行器：剪枝/采样/量化、冻结、可选评价 |
 | `workflows/compression/run.py`                        | 薄入口：委托包内 `run_compress` / `run_experiment`     |
 | `configs/compress.yaml`                               | 压缩操作公共默认配置                                   |
 | `configs/compression/soh_pikan.yaml`                  | 继承 `/compress` 的 SOH PIKAN 压缩方案与矩阵、限额     |
 | `configs/experiment/soh_compression.yaml`             | 将压缩作为 `type: compress` job 接入 `dlrun` 的实验清单 |
 | `configs/model/soh_asset.yaml`                        | 通过 `manifest_path` 直接重建自包含压缩资产的模型配置  |
-| `configs/training/soh_pruned_pikan.yaml`              | 冻结 DDMM 的剪枝微调配方（支持 `dltrain` 独立启动）    |
+| `configs/training/soh_pruned_pikan.yaml`              | 已迁往后校准阶段，仍支持 `dltrain` 独立启动 |
 
 ```text
 明确的本项目 Lightning checkpoint + 模型重建配置 + 固定数据版本
-    → Train 双端点重要性 → nested/reachable 图 → 未微调紧凑资产
-    → 可选 run_train 微调（M100 跳过）→ restore best → 紧凑父资产
+    → Train 双端点重要性 → nested/reachable 图 → 未校准紧凑资产
     → Train x1 域追踪 → Float LUT → B4/B8/B16
     → 冻结全部 manifest/weights → 打开指定评价角色 → CSV/YAML
 ```
 
 普通模型和物理模型的公共契约见 [六模型](soh_models.md) 与
 [物理训练](soh_physics_training.md)。本组件没有修改公共 runner 的执行职责。
+
+`compression.stage=prune` 仅创建剪枝父资产，`all` 执行完整零训练转换。
+输入 `source.manifest_path` 与 `source.dataset_root` 并设置 `stage=lut` 时，
+从明确的紧凑父资产重新采样，不重新剪枝。保持参考算法顺序的恢复链为：
+剪枝转换 → 后校准微调 → 新父资产采样/量化 → LUT 后校准。
 
 ## 3. 输入、重要性与紧凑图
 
@@ -132,25 +136,21 @@ B4/B8 实际容器是 int8，B16 是 int16，B4 不宣称具有 nibble 存储节
 独立 oracle 用 int64 中间量和 int32 范围核对，输入寻址及最终 scale 仍涉及浮点，
 不是端到端全整数网络。
 
-## 5. 微调、评价与资产
+## 5. 阶段边界、评价与资产
 
-微调默认关闭，零训练输出明确标记为 `pruned_prefinetune`，不是 R32 已微调父模型。
-开启时使用同一个 `run_train`，只优化解网络，冻结 DDMM 参数但不 detach 其输入图。
-损失、指标和 best checkpoint 选择复用现有 Task；M100 永远不微调。
-微调的 alpha/beta、预算和学习率来自具名训练配方。
-`build_pruning_lr` 单独复现参考 epoch-1 学习率索引，不改变基础模型调度器。
-`training/soh_pruned_pikan` 默认使用 `model/soh_asset`，通过 `model.manifest_path=<asset_manifest>` 加载已有紧凑资产，
-既可由压缩 runner 自动注入并调度微调，也可通过 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...` 单独启动。
+零训练剪枝输出仍标记为 `pruned_prefinetune`，不是 R32 已微调父模型。
+原微调能力、独立 `dltrain` 配方、冻结 DDMM、M100 跳过和 epoch-1 学习率
+均归后校准阶段维护；不再由压缩 runner 注入或调度。
 
-评价默认 Val，关闭所有微调后的自动 Test。全部转换资产冻结后，才读取指定评价角色。
+评价默认 Val；`evaluation.enabled=false` 可完全关闭，供级联恢复在训练前纯转换。
+全部转换资产冻结后，才读取指定评价角色。
 回归沿用 x1/y1 的比例单位及样本级聚合，另报相对父资产的预测差异、
 逐层 clamp 次数/比例/最大距离、编码饱和与溢出，以及有限样本上的整数 oracle 差异。
 饱和计数是各 batch 前向的表项事件累计，不是唯一表项数。
 不根据这些结果自动选择 M/R/B 或重新构建候选。
 
-零训练转换使用 `read_soh_split`，不打开未指定角色。
-可选微调仍使用现有 TemplateDataModule，它会加载三个角色；
-关闭 Test 计算不代表微调阶段实现了测试标签的物理访问封存。
+零训练转换使用 `read_soh_split`，不打开未指定角色。后校准的训练数据权限
+由专用 DataModule 管理，不再通过会一次加载三个角色的 TemplateDataModule 微调。
 
 每次运行建立新的 `runs/compression/<name>/<id>/`：
 
@@ -158,7 +158,6 @@ B4/B8 实际容器是 int8，B16 是 int16，B4 不宣称具有 nibble 存储节
 config.yaml / source_config.yaml / provenance.yaml
 importance.npz
 parents/M*/mask.yaml / domains.yaml
-parents/M*/training_config.yaml / training_result.yaml  # 仅微调成员
 assets/<member>/manifest.yaml / weights.pt
 frozen_models.yaml
 evaluation/<member>.yaml
@@ -173,7 +172,7 @@ manifest 的 numeric 字段声明布局、舍入、scale 粒度、Q15 和容器�
 加载时拒绝与当前实现不符的数值契约，不把这些声明当作可任意更改的算法配置。
 量化 weights 中的 q_latent 键实际保存 int8/int16 hard codes，加载时转换为运行时
 float32 参数；不保留小数 latent 或 optimizer，不宣称支持原优化轨迹续训。
-真正恢复微调应使用该次 `run_train` 的标准 Lightning checkpoint。
+真正恢复后校准训练应使用该次 `run_train` 的标准 Lightning checkpoint。
 整个压缩 workflow 不支持 `run.ckpt_path` 恢复，始终新建现场，避免覆盖原训练记录。
 
 成本区分逻辑位宽、实际编码容器、运行时 float32 latent、域/scale、图索引、
@@ -199,14 +198,15 @@ uv run --frozen python workflows/compression/run.py \
 ```
 
 也可通过 `dlrun --config-name=experiment/soh_compression` 作为标准实验 job 调度压缩，或通过 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...` 单独启动剪枝微调。
-`finetune.enabled=true` 开启剪枝微调，缩减训练预算使用：
+剪枝微调现由后校准阶段负责，例如独立缩减训练：
 
 ```text
-'finetune.overrides=["runtime=cpu","trainer.max_epochs=2","trainer.limit_train_batches=1","trainer.limit_val_batches=1","runtime.dataloader.num_workers=0"]'
+uv run --frozen dltrain --config-name=training/soh_pruned_pikan \
+  model.manifest_path=runs/ASSET/manifest.yaml runtime=cpu trainer.max_epochs=2
 ```
 
-`limits.train_pairs` 仅限制重要性和域采集，不替代 Trainer 的训练批数限制。
-正式压缩结论必须使用完整统计范围及明确的微调预算，不能混合缩减统计产物。
+`limits.train_pairs` 仅限制重要性和域采集，不控制后校准的训练批数。
+正式恢复结论必须使用完整转换统计范围及明确的后校准预算，不能混合缩减统计产物。
 
 库内基本调用：
 
@@ -226,7 +226,8 @@ prediction = model({"x1": features})["y"]
 - 域留白、常量通道、Float 闭区间节点重建、边界与梯度语义。
 - B4/B8/B16 编码、共享 scale、舍入、STE、投影保留 Adam moments、B16 反例。
 - hard-code 资产独立加载、冻结 DDMM、完整性核对与拒绝覆盖。
-- fixture 上零训练转换不读 Test 数组、真实单优化器微调、M100 跳过及 epoch 边界恢复。
+- fixture 上零训练转换不读 Test 数组、拒绝旧训练配置及独立 `dltrain` 后校准入口；
+  真实单优化器微调、M100 跳过及 epoch 边界恢复的验证已迁至 `test_postcalibration.py`。
 
 另外已对用户指定权重完成 CPU 缩减闭环、单 GPU 完整训练统计与完整验证角色评价，
 并完成两轮、每轮两个训练/验证 batch 的单 GPU 冻结 DDMM 微调与再次转换；

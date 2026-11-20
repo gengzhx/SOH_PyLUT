@@ -1,0 +1,22 @@
+_target_: soh_pylut.tasks.postcalibration_task.SOHPostCalibrationTask
+method: data_physics
+profile: recovery
+monitor: val_objective
+alpha: 0.001
+beta: 0.0
+gradient_clip_norm: 100.0
+optimizer:
+  _target_: torch.optim.Adam
+  _partial_: true
+  lr: 0.01
+  weight_decay: 0.0
+lr_schedule:
+  scheduler:
+    _target_: soh_pylut.tasks.schedulers.build_postcalibration_lr
+    _partial_: true
+    total_epochs: ${trainer.max_epochs}
+    warmup_epochs: 30
+    warmup_lr: 0.002
+    final_lr: 0.0002
+  interval: epoch
+  frequency: 1

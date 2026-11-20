@@ -1,4 +1,4 @@
-"""配置化压缩闭环与通过原 run_train 执行的冻结 DDMM 微调。"""
+"""纯转换压缩闭环；独立剪枝后校准继续通过公共 run_train。"""
 
 import importlib.util
 from pathlib import Path
@@ -112,43 +112,12 @@ def test_zero_fit_workflow_reads_no_test_arrays_and_preserves_source(repository,
     assert (output / "frozen_models.yaml").is_file()
 
 
-def test_compact_finetune_uses_one_optimizer_freezes_ddmm_and_skips_m100(repository):
-    context, _, source = repository
+def test_compression_rejects_removed_training_option(repository):
+    context, _, _ = repository
     cfg = _config(repository)
-    cfg["compression"]["resolutions"] = [2]
-    cfg["compression"]["quantization_bits"] = [4]
-    cfg["finetune"]["enabled"] = True
-    cfg["finetune"]["overrides"] = [
-        "runtime=cpu", "trainer.max_epochs=2",
-        "trainer.limit_train_batches=1", "trainer.limit_val_batches=1",
-        "data.dataloader.train.batch_size=4", "data.dataloader.val.batch_size=4",
-        "runtime.dataloader.num_workers=0",
-    ]
-    result = MODULE.run_compression(cfg, context=context)
-    assert result["status"] == "success"
-    assert result["counts"]["pruned_finetuned"] == 1
-    output = Path(result["run_dir"])
-    training = read_yaml(output / "parents/M25/training_result.yaml")
-    assert training["metrics"]["test"] == []
-    checkpoint = torch.load(training["last_checkpoint"], weights_only=True, map_location="cpu")
-    assert len(checkpoint["optimizer_states"]) == 1
-    assert checkpoint["epoch"] == 1
-    assert not (output / "parents/M100/training_result.yaml").exists()
-    member = next(row for row in result["members"] if row["id"] == "M25_finetuned")
-    trained, _ = load_model_asset(member["manifest"])
-    assert state_hash(trained.dynamical_F) == state_hash(source.dynamical_F)
-    assert all(not parameter.requires_grad for parameter in trained.dynamical_F.parameters())
-    initial = next(row for row in result["members"] if row["id"] == "M25_prefinetune")
-    original, _ = load_model_asset(initial["manifest"])
-    assert state_hash(trained.solution_u) != state_hash(original.solution_u)
-    # 原训练恢复使用普通 checkpoint，不依赖另一个训练循环。
-    training_cfg = read_yaml(output / "parents/M25/training_config.yaml")
-    training_cfg["run"]["ckpt_path"] = str(Path(training["last_checkpoint"]).relative_to(context.root))
-    training_cfg["trainer"]["max_epochs"] = 3
-    resumed = MODULE.run_train(training_cfg, context=context)
-    restored = torch.load(resumed["last_checkpoint"], weights_only=True, map_location="cpu")
-    assert restored["epoch"] == 2
-    assert len(restored["optimizer_states"]) == 1
+    cfg["finetune"] = {"enabled": True}
+    with pytest.raises(ValueError, match="Postcalibration"):
+        MODULE.run_compression(cfg, context=context)
 
 
 def test_missing_checkpoint_propagates_instead_of_using_random_model(repository):
