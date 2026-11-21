@@ -38,22 +38,18 @@ def create_pair_splits(
         "val": tuple(val_ids),
         "test": tuple(test_ids),
     }
-    battery_roles = {
-        battery_id: role for role, ids in groups.items() for battery_id in ids
-    }
-
-    role_batteries: dict[str, list[BatteryData]] = {role: [] for role in groups}
-    for battery in dataset.batteries:
-        role = battery_roles[battery.battery_id]
-        role_batteries[role].append(battery)
-
-    return {
-        role: SOHSplit(
+    
+    splits = {}
+    for role, ids in groups.items():
+        id_set = set(ids)
+        splits[role] = SOHSplit(
             dataset_name=dataset.dataset,
-            batteries=tuple(role_batteries[role]),
-            battery_ids=groups[role],
+            batteries=tuple(
+                battery for battery in dataset.batteries
+                if battery.battery_id in id_set
+            ),
+            battery_ids=ids,
             random_state=seed,
             ratios=ratios,
         )
-        for role in groups
-    }
+    return splits

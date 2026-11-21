@@ -1,7 +1,6 @@
 """数据集构建编排；数据表示、处理算法和存储格式由适配器拥有。"""
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -16,7 +15,6 @@ from soh_pylut.runtime.paths import DATA_ROOT, resolve_under_root
 from soh_pylut.utils.config import to_plain_dict
 from soh_pylut.utils.io import (
     ensure_dir,
-    now_iso,
     read_yaml,
     write_yaml,
     file_hashes
