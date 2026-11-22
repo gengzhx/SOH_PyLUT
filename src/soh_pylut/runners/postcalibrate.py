@@ -21,16 +21,13 @@ from soh_pylut.runners.components import build_model
 from soh_pylut.runners.compress import run_compress
 from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import RepositoryContext, prepare_run, require_repository_root
-from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import RUNS_ROOT, resolve_path
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import file_hashe, read_yaml, write_yaml
 
 
 def _asset_path(value, repository):
-    return resolve_under_root(
-        repository.root, value, allowed_root=RUNS_ROOT, field="source.manifest_path",
-        allow_absolute=repository.allow_absolute_paths,
-    )
+    return resolve_path(repository.root, value)
 
 
 def _training_specs(settings):

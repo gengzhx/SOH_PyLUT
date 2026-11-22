@@ -1,9 +1,10 @@
-"""正式 HUST 配方、49 组网格、冻结边界及同路径缩减端到端验证。"""
+"""正式 HUST 配方、49 组网格、多 seed 续跑和独立评价汇总验证。"""
 
 from copy import deepcopy
-import csv
 import importlib.util
 from itertools import product
+import json
+import math
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -20,59 +21,38 @@ from soh_pylut.data_build.builder import build_dataset_version
 from soh_pylut.data_build.schema import FEATURE_COLUMNS
 from soh_pylut.evaluation.evaluator import SOHTrajectoryCollector
 from soh_pylut.evaluation.knee import compute_battery_knee_error_percent, detect_knee
-from soh_pylut.evaluation.trajectory import aggregate_seed_metrics, summarize_trajectories_by_battery
+from soh_pylut.evaluation.trajectory import (
+    REGRESSION_METRICS,
+    aggregate_seed_metrics,
+    summarize_trajectories_by_battery,
+)
 from soh_pylut.hpo.search_space import suggest_parameters
+from soh_pylut.runners import experiment as experiment_runner
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
-from soh_pylut.utils.io import read_yaml, write_csv
+from soh_pylut.utils.io import read_yaml, write_csv, write_yaml
 
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("baseline_workflow", ROOT / "workflows/baseline/run.py")
 WORKFLOW = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WORKFLOW)
-REPORT_SPEC = importlib.util.spec_from_file_location("baseline_report", ROOT / "workflows/baseline/report.py")
-REPORT = importlib.util.module_from_spec(REPORT_SPEC)
-REPORT_SPEC.loader.exec_module(REPORT)
-aggregate_baseline_runs = REPORT.aggregate_baseline_runs
-export_baseline_comparison = REPORT.export_baseline_comparison
+MODELS = ("mlp", "cnn", "kan", "transformer", "pinn", "pikan")
 
 
-def test_search_jobs_are_declared_as_public_experiment_jobs():
-    repository = require_repository_root(ROOT)
-    pure_experiment = to_plain_dict(compose_config(ROOT / "configs", config_name="experiment/soh_baseline"))
-    assert "baseline" not in pure_experiment
-    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="workflow/soh_baseline"))
-    assert cfg["baseline"]["search_config"] == "experiment/soh_loss_search"
-    assert "searches" not in cfg["baseline"]
-    declared = to_plain_dict(compose_config(
-        ROOT / "configs", config_name=cfg["baseline"]["search_config"],
-    ))
-    assert declared["experiment"]["jobs"] == [
-        {"name": "pinn", "type": "hpo", "config_name": "hpo/soh_pinn_loss"},
-        {"name": "pikan", "type": "hpo", "config_name": "hpo/soh_pikan_loss"},
-    ]
-    loaded = WORKFLOW.search_experiment(cfg, repository)
-    assert loaded["experiment"]["name"] == declared["experiment"]["name"]
-    assert loaded["experiment"]["on_error"] == declared["experiment"]["on_error"]
-    for actual, expected in zip(loaded["experiment"]["jobs"], declared["experiment"]["jobs"]):
-        assert {key: actual[key] for key in expected} == expected
+def _make_repository(root: Path):
+    shutil.copytree(ROOT / "configs", root / "configs")
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    (root / "src").mkdir()
+    return require_repository_root(root)
 
 
-def test_search_experiment_preserves_declared_order_and_override_precedence(tmp_path):
-    shutil.copytree(ROOT / "configs", tmp_path / "configs")
-    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
-    (tmp_path / "src").mkdir()
-    repository = require_repository_root(tmp_path)
+def test_prepare_baseline_loads_stage_experiments_and_saves_resumable_snapshot(tmp_path):
+    repository = _make_repository(tmp_path)
     search_path = tmp_path / "configs/experiment/soh_loss_search.yaml"
     declared = read_yaml(search_path)
-    declared["experiment"]["name"] = "declared_search"
     declared["experiment"]["on_error"] = "continue"
     declared["experiment"]["jobs"].reverse()
-    declared["experiment"]["jobs"][0]["overrides"] = [
-        "hpo.n_trials=3",
-        'hpo.overrides=["run.seed=7","task.optimizer.dynamics.lr=0.0007","execution.post_fit_test=true"]',
-    ]
     search_path.write_text(
         "# @package _global_\n" + yaml.safe_dump(declared, sort_keys=False),
         encoding="utf-8",
@@ -81,65 +61,70 @@ def test_search_experiment_preserves_declared_order_and_override_precedence(tmp_
     cfg = to_plain_dict(compose_config(
         tmp_path / "configs", config_name="workflow/soh_baseline",
     ))
-    cfg["baseline"]["search_seed"] = 19
-    cfg["baseline"]["hpo_overrides"] = ["hpo.n_trials=2"]
-    cfg["baseline"]["training_overrides"] = ["runtime=cpu", "trainer.max_epochs=3"]
+    cfg["search"]["overrides"] = ["experiment.name=declared_search"]
     original = deepcopy(cfg)
 
-    loaded = WORKFLOW.search_experiment(cfg, repository)["experiment"]
+    output, prepared = WORKFLOW.prepare_baseline(cfg, repository)
 
+    loaded = prepared["search"]["experiment"]
     assert loaded["name"] == "declared_search"
     assert loaded["on_error"] == "continue"
-    assert [job["name"] for job in loaded["jobs"]] == ["pikan", "pinn"]
-    job = loaded["jobs"][0]
-    assert job["type"] == "hpo"
-    assert job["config_name"] == "hpo/soh_pikan_loss"
-    hpo = to_plain_dict(compose_config(
-        tmp_path / "configs", config_name=job["config_name"], overrides=job["overrides"],
-    ))["hpo"]
-    assert hpo["n_trials"] == 2
-    training = to_plain_dict(compose_config(
-        tmp_path / "configs", config_name=hpo["training_config"], overrides=hpo["overrides"],
-    ))
-    assert training["task"]["optimizer"]["dynamics"]["lr"] == 0.0007
-    assert training["trainer"]["max_epochs"] == 3
-    assert training["runtime"]["accelerator"] == "cpu"
-    assert training["run"]["seed"] == 19
-    assert training["run"]["ckpt_path"] is None
-    assert training["execution"]["post_fit_test"] is False
+    assert loaded["jobs"] == declared["experiment"]["jobs"]
+    assert tuple(job["name"] for job in prepared["train"]["experiment"]["jobs"]) == MODELS
+    assert prepared["train"]["workflow_name"] == cfg["workflow"]["name"]
+    assert output.parent == tmp_path / cfg["workflow"]["output_dir"] / cfg["workflow"]["name"]
+    assert read_yaml(output / "config.yaml") == prepared
+    assert WORKFLOW.prepare_baseline({}, repository, output) == (output, prepared)
     assert cfg == original
     assert search_path.read_text(encoding="utf-8") == source
 
 
-def test_formal_plan_has_98_search_and_18_independent_training_calls():
-    repository = require_repository_root(ROOT)
-    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="workflow/soh_baseline"))
-    plan = WORKFLOW.describe_plan(cfg, repository)
-    assert plan["search_training_calls"] == 98
-    assert plan["final_training_calls"] == 18
-    assert plan["total_training_calls"] == 116
-    assert plan["search_seed"] not in plan["final_seeds"]
-    assert plan["evaluation_stage"] == "test"
-    selected = {
-        "pinn": {"task.alpha": 0.01, "task.beta": 100.0},
-        "pikan": {"task.alpha": 10.0, "task.beta": 0.1},
-    }
-    expanded = WORKFLOW.training_experiment(cfg, selected)
-    observed = set()
-    for job in expanded["experiment"]["jobs"]:
-        model = job["name"].rsplit("_seed_", 1)[0]
-        training = to_plain_dict(compose_config(
-            ROOT / "configs", config_name=job["config_name"], overrides=job["overrides"],
+def test_formal_recipes_define_98_search_trials_and_18_final_runs():
+    config_dir = ROOT / "configs"
+    cfg = to_plain_dict(compose_config(config_dir, config_name="workflow/soh_baseline"))
+    search, train = (
+        to_plain_dict(compose_config(
+            config_dir, config_name=cfg[stage]["config_name"], overrides=cfg[stage]["overrides"],
         ))
-        observed.add((model, training["run"]["seed"]))
+        for stage in ("search", "train")
+    )
+    search_jobs = search["experiment"]["jobs"]
+    assert [(job["name"], job["type"], job["config_name"]) for job in search_jobs] == [
+        ("pinn", "hpo", "hpo/soh_pinn_loss"),
+        ("pikan", "hpo", "hpo/soh_pikan_loss"),
+    ]
+    seeds = cfg["train"]["seeds"]
+    search_trials = 0
+    for job in search_jobs:
+        hpo = to_plain_dict(compose_config(
+            config_dir, config_name=job["config_name"], overrides=job.get("overrides", []),
+        ))["hpo"]
+        search_trials += hpo["n_trials"]
+        training = to_plain_dict(compose_config(
+            config_dir, config_name=hpo["training_config"], overrides=hpo["overrides"],
+        ))
+        assert training["run"]["seed"] == 42
+        assert training["run"]["seed"] not in seeds
+        assert training["run"]["ckpt_path"] is None
+        assert training["execution"]["post_fit_test"] is False
+    assert search_trials == 98
+
+    train_jobs = train["experiment"]["jobs"]
+    assert tuple(job["name"] for job in train_jobs) == MODELS
+    assert all(job["type"] == "train" for job in train_jobs)
+    assert seeds == [0, 1, 2]
+    assert len(train_jobs) * len(seeds) == 18
+    assert cfg["summary"]["split"] == "test"
+    for job in train_jobs:
+        training = to_plain_dict(compose_config(
+            config_dir, config_name=job["config_name"], overrides=job.get("overrides", []),
+        ))
         assert training["run"]["ckpt_path"] is None
         assert training["execution"]["post_fit_test"] is False
         assert training["callbacks"]["model_checkpoint"]["monitor"] == "val/y/mse"
-        assert training["callbacks"]["early_stopping"]["patience"] == (21 if model in selected else 11)
+        physics = job["name"] in ("pinn", "pikan")
+        assert training["callbacks"]["early_stopping"]["patience"] == (21 if physics else 11)
         assert training["task"]["lr_schedule"]["scheduler"]["total_epochs"] == 200
-        for path, value in selected.get(model, {}).items():
-            assert training["task"][path.removeprefix("task.")] == value
-    assert observed == set(product(("mlp", "cnn", "kan", "transformer", "pinn", "pikan"), (0, 1, 2)))
     assert not (ROOT / "configs/trainer/soh_smoke.yaml").exists()
     assert not (ROOT / "configs/experiment/soh_baseline_smoke.yaml").exists()
 
@@ -203,35 +188,10 @@ def test_collector_deduplicates_across_batches_without_mixing_batteries():
     np.testing.assert_array_equal(result["y_true"], result["y_pred"])
 
 
-def test_aggregation_does_not_force_pikan_to_win_or_drop_unavailable_seeds():
-    rows = []
-    for model, rmse, knee in (("mlp", 0.03, 2.0), ("pikan", 0.01, 5.0)):
-        for seed in (0, 1, 2):
-            rows.append({
-                "model": model, "seed": seed,
-                "mae": rmse, "mape": rmse, "mse": rmse**2,
-                "rmse": rmse, "knee_error_percent": knee,
-            })
-    result = aggregate_baseline_runs(rows)
-    assert result["claim"]["rmse_winners"] == ["pikan"]
-    assert result["claim"]["knee_error_percent_winners"] == ["mlp"]
-    assert result["claim"]["pikan_best_both"] is False
-    rows[-1]["knee_error_percent"] = None
-    result = aggregate_baseline_runs(rows)
-    assert result["claim"]["pikan_best_both"] is None
-    assert result["claim"]["knee_error_percent_winners"] is None
-    one = aggregate_baseline_runs(rows[:1])
-    assert one["models"][0]["rmse_std"] is None
-
-
 @pytest.fixture(scope="module")
 def baseline_workflow_run(tmp_path_factory):
-    original_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
     root = tmp_path_factory.mktemp("formal_baseline")
-    shutil.copytree(ROOT / "configs", root / "configs")
-    (root / "pyproject.toml").write_text("", encoding="utf-8")
-    (root / "src").mkdir()
+    repository = _make_repository(root)
     source = root / "data/interim/HUST_data"
     source.mkdir(parents=True)
     for battery in range(6):
@@ -244,7 +204,7 @@ def baseline_workflow_run(tmp_path_factory):
             1 - 0.04 * position - 0.3 * np.maximum(position - 0.55, 0) - battery * 0.001
         )
         frame.to_csv(source / f"battery-{battery}.csv", index=False)
-    build_dataset_version({
+    built = build_dataset_version({
         "name": "hust_fixture", "version": "hust_battery_v001",
         "output_root": "data/processed/hust_battery_v001",
         "overwrite": False, "seed": 42,
@@ -253,115 +213,149 @@ def baseline_workflow_run(tmp_path_factory):
         "split": {"train": 0.5, "val": 0.25, "test": 0.25},
         "statistics": {},
     }, root=root)
-    repository = require_repository_root(root)
     cfg = to_plain_dict(compose_config(root / "configs", config_name="workflow/soh_baseline"))
-    cfg["baseline"]["seeds"] = [0]
-    cfg["baseline"]["hpo_overrides"] = ["hpo.n_trials=2", "hpo.grid_values=[0.1,1.0]"]
-    cfg["baseline"]["training_overrides"] = [
+    cfg["train"]["seeds"] = [0, 1]
+    training_overrides = [
         "runtime=cpu", "trainer.max_epochs=1",
         "trainer.limit_train_batches=1", "trainer.limit_val_batches=1",
+        "trainer.limit_test_batches=1", "data.dataloader.test.batch_size=32",
     ]
-    result = WORKFLOW.run_baseline(cfg, context=repository)
-    yield repository, result, cfg
-    torch.set_num_threads(original_threads)
+    cfg["train"]["training_overrides"] = training_overrides
+    search_path = root / "configs/experiment/soh_loss_search.yaml"
+    search = read_yaml(search_path)
+    trial_overrides = [*training_overrides, "run.seed=42", "execution.post_fit_test=false"]
+    for job in search["experiment"]["jobs"]:
+        job["overrides"] = [
+            "hpo.n_trials=2",
+            "hpo.grid_values=[0.1,1.0]",
+            f"hpo.overrides={json.dumps(trial_overrides)}",
+        ]
+    search_path.write_text(
+        "# @package _global_\n" + yaml.safe_dump(search, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    original_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        result = WORKFLOW.run_baseline(cfg, context=repository)
+        yield repository, result, cfg, built["split_counts"]["test"]
+    finally:
+        torch.set_num_threads(original_threads)
 
 
-def test_real_workflow_search_freeze_then_test_and_export(baseline_workflow_run):
-    repository, result, _ = baseline_workflow_run
+def test_real_workflow_passes_best_params_and_writes_two_evaluation_summaries(baseline_workflow_run):
+    _, result, _, test_count = baseline_workflow_run
     assert result["status"] == "success"
-    assert result["planned_training_calls"] == 10
-    frozen = read_yaml(result["frozen_manifest"])
     searched = read_yaml(result["search_result"])
-    trained = read_yaml(result["training_result"])
     assert searched["name"] == "hust_loss_search"
     assert [(job["name"], job["type"]) for job in searched["jobs"]] == [
         ("pinn", "hpo"), ("pikan", "hpo"),
     ]
     search_dirs = set()
+    best_params = {}
+    search_models = []
     for job in searched["jobs"]:
-        assert len(job["result"]["trials"]) == 2
-        assert job["result"]["best_value"] == min(trial["value"] for trial in job["result"]["trials"])
-        for trial in job["result"]["trials"]:
+        hpo = job["result"]
+        assert len(hpo["trials"]) == 2
+        assert hpo["best_value"] == min(trial["value"] for trial in hpo["trials"])
+        for trial in hpo["trials"]:
             search_dirs.add(trial["run_dir"])
             assert read_yaml(Path(trial["run_dir"]) / "train_result.yaml")["metrics"]["test"] == []
-    for job in trained["jobs"]:
-        assert job["result"]["run_dir"] not in search_dirs
-        assert job["result"]["metrics"]["test"] == []
-        cfg = read_yaml(job["config_path"])
-        assert cfg["execution"]["post_fit_test"] is False
-        model = job["name"].rsplit("_seed_", 1)[0]
-        if model in frozen["best_params"]:
-            for path, value in frozen["best_params"][model].items():
+        best_params[job["name"]] = hpo["best_params"]
+        search_models.append((hpo["best_train_config"], hpo["best_train_result"]["best_checkpoint"]))
+
+    train_models = []
+    train_dirs = set()
+    assert list(result["training_results"]) == [0, 1]
+    for seed, result_path in result["training_results"].items():
+        assert Path(result_path).parent.name == f"seed_{seed}"
+        trained = read_yaml(result_path)
+        assert trained["counts"]["success"] == len(MODELS)
+        assert tuple(job["name"] for job in trained["jobs"]) == MODELS
+        for job in trained["jobs"]:
+            run = job["result"]
+            assert run["run_dir"] not in search_dirs
+            assert run["metrics"]["test"] == []
+            train_dirs.add(run["run_dir"])
+            cfg = read_yaml(job["config_path"])
+            assert cfg["run"]["seed"] == seed
+            assert cfg["run"]["ckpt_path"] is None
+            assert cfg["execution"]["post_fit_test"] is False
+            for path, value in best_params.get(job["name"], {}).items():
                 assert cfg["task"][path.removeprefix("task.")] == value
-    assert len(frozen["candidates"]) == 6
-    summary = read_yaml(result["evaluation_summary"])
-    assert summary["stage"] == "test"
-    assert len(summary["runs"]) == len(summary["models"]) == 6
-    assert all(row["n_seeds"] == 1 and row["rmse_std"] is None for row in summary["models"])
-    for row in summary["runs"]:
-        assert row["count"] == 158
-        assert row["knee_eligible_count"] == 2
-        with Path(row["predictions"]).open(encoding="utf-8") as stream:
-            points = list(csv.DictReader(stream))
-        assert len(points) == 160
-        assert sum(point["in_regression"] == "True" for point in points) == 158
-        assert len({point["battery_index"] for point in points}) == 2
-        assert points[-1]["cycle_index"] == "79"
+            train_models.append((cfg, run["best_checkpoint"]))
+    assert len(train_dirs) == 2 * len(MODELS)
+
+    evaluation_dir = Path(result["output_dir"]) / "evaluation"
+    for group, models in (("search", search_models), ("train", train_models)):
+        summary_path = Path(result["evaluation_summaries"][group])
+        assert summary_path == evaluation_dir / group / "summary.yaml"
+        summary = read_yaml(summary_path)
+        assert list(summary) == list(range(1, len(models) + 1))
+        for row, (config, checkpoint) in zip(summary.values(), models, strict=True):
+            assert set(row) == {"config", "path", "metrics"}
+            assert row["config"] == config
+            assert row["path"] == checkpoint
+            assert Path(row["path"]).is_file()
+            metrics = row["metrics"]
+            for metric in REGRESSION_METRICS:
+                assert math.isfinite(metrics[f"test/y/{metric}"])
+            assert metrics["test/y/count"] == test_count
+            assert 0 <= metrics["knee_error_percent"] <= 100
+    assert {path for path in evaluation_dir.rglob("*") if path.is_file()} == {
+        Path(path) for path in result["evaluation_summaries"].values()
+    }
 
 
-def test_workflow_failure_stops_before_freeze(
-    baseline_workflow_run, monkeypatch,
-):
-    repository, _, cfg = baseline_workflow_run
+def test_workflow_failure_stops_before_evaluation(baseline_workflow_run, monkeypatch):
+    repository, _, cfg, _ = baseline_workflow_run
     cfg = deepcopy(cfg)
-    cfg["experiment"]["name"] = "failed_validation"
+    cfg["workflow"]["name"] = "failed_validation"
 
     def failure(*args, **kwargs):
         raise RuntimeError("保留训练异常")
 
-    monkeypatch.setattr(WORKFLOW, "run_experiment", failure)
+    monkeypatch.setattr(experiment_runner, "_run_job", failure)
     with pytest.raises(RuntimeError, match="保留训练异常"):
         WORKFLOW.run_baseline(cfg, context=repository)
     run_dir = next((repository.root / "runs/baseline/failed_validation").glob("*"))
     assert (run_dir / "config.yaml").is_file()
-    assert not (run_dir / "frozen_models.yaml").exists()
-    assert not (run_dir / "evaluation/summary.yaml").exists()
+    assert not (run_dir / "experiments/final").exists()
+    assert not (run_dir / "evaluation").exists()
 
 
-def test_resume_skips_completed_stages_and_jobs(baseline_workflow_run, monkeypatch):
-    repository, result, cfg = baseline_workflow_run
+def test_resume_retries_only_failed_job_and_rebuilds_summaries(baseline_workflow_run, monkeypatch):
+    repository, result, _, _ = baseline_workflow_run
     output_dir = Path(result["output_dir"])
-
-    # 1. 所有阶段已完成时，resume 直接跳过全部 run_experiment 与评价。
-    def should_not_run(*args, **kwargs):
-        raise AssertionError("已完成阶段不应再次执行")
-
-    monkeypatch.setattr(WORKFLOW, "run_experiment", should_not_run)
-    monkeypatch.setattr(WORKFLOW, "export_baseline_comparison", should_not_run)
-    resumed = WORKFLOW.run_baseline(cfg, context=repository, resume_dir=output_dir)
-    assert resumed["status"] == "success"
-    assert resumed["output_dir"] == str(output_dir)
-
-    # 2. 模拟仅 Search 完成、Training 中断（删除 frozen_models.yaml 并把最后一个 job 标为 failed）。
-    (output_dir / "frozen_models.yaml").unlink()
-    final_result_path = Path(result["training_result"])
+    final_result_path = Path(result["training_results"][1])
     final_state = read_yaml(final_result_path)
+    failed_job = final_state["jobs"][-1]
+    old_checkpoint = failed_job["result"]["best_checkpoint"]
     final_state["status"] = "failed"
-    final_state["jobs"][-1]["status"] = "failed"
-    final_result_path.write_text(yaml.safe_dump(final_state, sort_keys=False), encoding="utf-8")
+    failed_job["status"] = "failed"
+    write_yaml(final_result_path, final_state)
+    for path in result["evaluation_summaries"].values():
+        Path(path).unlink()
 
-    monkeypatch.undo()
     executed_jobs = []
-    original_run_job = __import__("soh_pylut.runners.experiment", fromlist=["_run_job"])._run_job
+    original_run_job = experiment_runner._run_job
 
     def tracked_run_job(job, *args, **kwargs):
-        executed_jobs.append(job["name"])
+        executed_jobs.append((job["name"], job["overrides"]))
         return original_run_job(job, *args, **kwargs)
 
-    monkeypatch.setattr("soh_pylut.runners.experiment._run_job", tracked_run_job)
-    resumed = WORKFLOW.run_baseline(cfg, context=repository, resume_dir=output_dir)
-    assert resumed["status"] == "success"
-    assert executed_jobs == [final_state["jobs"][-1]["name"]]
+    monkeypatch.setattr(experiment_runner, "_run_job", tracked_run_job)
+    resumed = WORKFLOW.run_baseline({}, context=repository, resume_dir=output_dir)
+    assert resumed == result
+    assert executed_jobs == [(failed_job["name"], failed_job["overrides"])]
+    train_summary = read_yaml(resumed["evaluation_summaries"]["train"])
+    assert len(train_summary) == 2 * len(MODELS)
+    last = train_summary[len(train_summary)]
+    assert last["config"]["run"]["seed"] == 1
+    assert last["path"] != old_checkpoint
+    assert last["path"] == read_yaml(final_result_path)["jobs"][-1]["result"]["best_checkpoint"]
+    assert len(read_yaml(resumed["evaluation_summaries"]["search"])) == 2
 
 
 def test_write_csv_and_generic_trajectory_primitives(tmp_path):

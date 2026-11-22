@@ -25,7 +25,7 @@ from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.loading import initialize_model
 from soh_pylut.runners.components import build_model
 from soh_pylut.runtime.context import RepositoryContext, prepare_run, require_repository_root
-from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import RUNS_ROOT, resolve_path
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import file_hashe, read_yaml, write_csv, write_yaml
 
@@ -36,10 +36,7 @@ def _source_configuration(
     if cfg["source"].get("manifest_path"):
         if cfg["source"].get("checkpoint"):
             raise ValueError("provide source.manifest_path or source.checkpoint, not both")
-        path = resolve_under_root(
-            repository.root, cfg["source"]["manifest_path"], allowed_root=RUNS_ROOT,
-            field="source.manifest_path", allow_absolute=repository.allow_absolute_paths,
-        )
+        path = resolve_path(repository.root, cfg["source"]["manifest_path"])
         manifest = read_yaml(path)
         if cfg["source"].get("dataset_root") is None:
             raise ValueError("source.dataset_root is required for asset conversion")
@@ -54,12 +51,9 @@ def _source_configuration(
     ))
     if cfg["source"]["checkpoint"] is None:
         raise ValueError("source.checkpoint must explicitly name a model checkpoint")
-    checkpoint = resolve_under_root(
+    checkpoint = resolve_path(
         repository.root,
-        cfg["source"]["checkpoint"],
-        allowed_root=RUNS_ROOT,
-        field="source.checkpoint",
-        allow_absolute=repository.allow_absolute_paths,
+        cfg["source"]["checkpoint"]
     )
     return source_cfg, checkpoint
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from datetime import UTC, datetime
 from uuid import uuid4
-from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import resolve_path
 
 @dataclass(frozen=True)
 class RepositoryContext:
@@ -17,7 +17,6 @@ class RepositoryContext:
     root: Path
     cwd: Path
     markers: tuple[str, ...]
-    allow_absolute_paths: bool = True
     config_overrides: tuple[str, ...] | None = None
 
 @dataclass(frozen=True)
@@ -35,7 +34,7 @@ def require_repository_root(cwd: str | Path | None = None) -> RepositoryContext:
     missing = [marker for marker in required if not (root / marker).exists()]
     if missing:
         raise RuntimeError(f"commands must run from repository root; missing: {', '.join(missing)}")
-    return RepositoryContext(root=root, cwd=current.resolve(), markers=required, allow_absolute_paths=False)
+    return RepositoryContext(root=root, cwd=current.resolve(), markers=required)
 
 
 def prepare_run(
@@ -51,11 +50,6 @@ def prepare_run(
         context.root if context is not None else Path.cwd()
     ).resolve()
 
-    allow_absolute = (
-        context.allow_absolute_paths
-        if context is not None
-        else True
-    )
 
     run_cfg = cfg["run"]
     raw_checkpoint = run_cfg.get("ckpt_path")
@@ -63,29 +57,13 @@ def prepare_run(
     checkpoint_path: Path | None = None
 
     if raw_checkpoint is not None:
-        checkpoint_path = resolve_under_root(
-            root,
-            raw_checkpoint,
-            allowed_root=RUNS_ROOT,
-            field="run.ckpt_path",
-            allow_absolute=allow_absolute,
-        )
-
-        # 按上述目录契约，续训沿用原运行目录。
+        checkpoint_path = resolve_path(root, raw_checkpoint)
         run_path = checkpoint_path.parent.parent
     else:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         run_name = f"{timestamp}-{uuid4().hex[:8]}"
 
-        run_path = resolve_under_root(
-            root,
-            Path(run_cfg["path"])
-            / run_cfg["experiment"]
-            / run_name,
-            allowed_root=RUNS_ROOT,
-            field="run.path",
-            allow_absolute=allow_absolute,
-        )
+        run_path = resolve_path(root,Path(run_cfg["path"]) / run_cfg["experiment"] / run_name)
 
     run_path.mkdir(
         parents=True,

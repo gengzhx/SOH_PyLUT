@@ -1,4 +1,8 @@
+# configs/workflow/soh_compression.yaml
 # @package _global_
-defaults:
-  - /experiment/soh_compression
-  - _self_
+workflow:
+  name: soh_pikan_compression
+
+compress:
+  config_name: experiment/soh_compression
+  overrides: []

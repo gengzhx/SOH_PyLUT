@@ -26,7 +26,7 @@ from soh_pylut.runtime.context import (
     RepositoryContext,
     require_repository_root,
 )
-from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import RUNS_ROOT, resolve_path
 
 
 
@@ -145,16 +145,13 @@ def run_hpo(
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") #
     search_id = f"{timestamp}-{uuid4().hex[:8]}"
 
-    output_dir = resolve_under_root(
+    output_dir = resolve_path(
         repository.root,
         (
             Path(hpo_cfg.get("output_dir", "runs/hpo")) #读取输出基础目录；没有配置时使用 runs/hpo
             / hpo_cfg["study_name"] #追加 Study 名称
             / search_id #追加本次搜索标识
-        ),
-        allowed_root=RUNS_ROOT, #要求最终路径位于仓库的 runs/ 范围内。
-        field="hpo.output_dir",
-        allow_absolute=repository.allow_absolute_paths,
+        )
     ) #构造搜索输出目录
 
     result = collect_hpo_result(

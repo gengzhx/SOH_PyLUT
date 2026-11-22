@@ -1,14 +1,9 @@
 """真实 HUST fixture 构建、六模型共享主干、最佳权重评价与续训。"""
 
-from copy import deepcopy
-import csv
 import hashlib
-import importlib.util
 import math
 from pathlib import Path
-import runpy
 import shutil
-import sys
 
 import numpy as np
 import pandas as pd
@@ -28,12 +23,6 @@ from soh_pylut.utils.io import read_yaml
 
 
 ROOT = Path(__file__).resolve().parents[3]
-SUMMARIZE_SPEC = importlib.util.spec_from_file_location(
-    "baseline_summarize", ROOT / "workflows/baseline/summarize.py",
-)
-SUMMARIZE_MOD = importlib.util.module_from_spec(SUMMARIZE_SPEC)
-SUMMARIZE_SPEC.loader.exec_module(SUMMARIZE_MOD)
-summarize_baselines = SUMMARIZE_MOD.summarize_baselines
 MODELS = ("mlp", "cnn", "kan", "transformer", "pinn", "pikan")
 
 
@@ -212,52 +201,11 @@ def test_resume_restores_optimizers_scheduler_and_epoch(baseline_run, name):
         assert state["optimizer_states"][1]["param_groups"][0]["lr"] == 0.001
 
 
-def test_summary_retains_failure_and_does_not_use_fit_snapshot(baseline_run):
+def test_evaluate_checkpoint_propagates_missing_checkpoint(baseline_run):
     repository, experiment, _ = baseline_run
-    modified = deepcopy(experiment)
-    for job in modified["jobs"]:
-        job["result"]["metrics"]["fit"]["val/y/mse"] = -999.0
-    modified["jobs"].append({
-        "name": "failed_member", "status": "failed", "config_path": None,
-        "result": None, "error": {"message": "保留真实失败"},
-    })
-    rows = summarize_baselines(modified, context=repository)
-    assert len(rows) == 7
-    for row in rows[:6]:
-        assert row["mse"] >= 0
-        assert row["count"] == 4
-        assert row["batch_limit"] == 1
-    assert rows[-1]["status"] == "failed"
-    assert "mse" not in rows[-1]
-    assert rows[-1]["error"]["message"] == "保留真实失败"
     with pytest.raises(FileNotFoundError):
         evaluate_checkpoint(
             read_yaml(Path(experiment["jobs"][0]["config_path"])),
             repository.root / "runs" / "missing" / "checkpoints" / "best.ckpt",
             context=repository,
         )
-
-
-def test_summary_script_exports_yaml_and_csv_without_overwriting(
-    baseline_run, monkeypatch, capsys
-):
-    repository, experiment, _ = baseline_run
-    source = Path(experiment["output_dir"]) / "experiment_result.yaml"
-    monkeypatch.chdir(repository.root)
-    monkeypatch.setattr(sys, "argv", [
-        "summarize.py", str(source.relative_to(repository.root)),
-    ])
-    runpy.run_path(str(ROOT / "workflows/baseline/summarize.py"), run_name="__main__")
-    output = Path(capsys.readouterr().out.strip().splitlines()[-1])
-    saved = read_yaml(output / "summary.yaml")
-    assert saved["mape_unit"] == "fraction"
-    assert saved["stage"] == "val"
-    assert saved["full_split"] is False
-    with (output / "summary.csv").open(encoding="utf-8") as stream:
-        rows = list(csv.DictReader(stream))
-    assert len(rows) == 6
-    assert all(float(row["count"]) == 4 for row in rows)
-    runpy.run_path(str(ROOT / "workflows/baseline/summarize.py"), run_name="__main__")
-    second = Path(capsys.readouterr().out.strip().splitlines()[-1])
-    assert second != output
-    assert (output / "summary.yaml").is_file()

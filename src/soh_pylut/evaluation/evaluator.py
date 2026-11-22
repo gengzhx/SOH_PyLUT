@@ -15,7 +15,7 @@ from soh_pylut.runners.trainer_factory import build_trainer
 from soh_pylut.runtime.context import (
     RepositoryContext, RunContext, require_repository_root,
 )
-from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import RUNS_ROOT, resolve_path
 
 
 def merge_trajectory_parts(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -126,10 +126,7 @@ def evaluate_checkpoint(
     时另返回 NumPy 轨迹数组，要求该数据版本提供 battery_index。
     """
     repository = context if context is not None else require_repository_root()
-    checkpoint_path = resolve_under_root(
-        repository.root, checkpoint, allowed_root=RUNS_ROOT,
-        field="evaluation.checkpoint", allow_absolute=True,
-    )
+    checkpoint_path = resolve_path(repository.root, checkpoint)
     run = RunContext(
         root=repository.root, path=checkpoint_path.parent.parent,
         checkpoint_path=checkpoint_path,

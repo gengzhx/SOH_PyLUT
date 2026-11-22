@@ -51,7 +51,17 @@ def write_soh_dataset(
         directory = output_root / role
         directory.mkdir()
         pair_arrays = _build_pair_arrays(split.batteries)
-        np.savez_compressed(directory / f"{role}.npz", **pair_arrays)
+        np.savez_compressed(
+            directory / f"{role}.npz",
+            x1=pair_arrays["x1"],
+            x2=pair_arrays["x2"],
+            y1=pair_arrays["y1"],
+            y2=pair_arrays["y2"],
+            cycle_index1=pair_arrays["cycle_index1"],
+            cycle_index2=pair_arrays["cycle_index2"],
+            battery_index=pair_arrays["battery_index"],
+            allow_pickle=False,
+        )
         split_counts[role] = int(len(pair_arrays["x1"]))
 
     return {

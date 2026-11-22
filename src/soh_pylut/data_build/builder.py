@@ -11,7 +11,7 @@ import shutil
 from hydra.utils import instantiate
 
 from soh_pylut.runtime.context import RepositoryContext
-from soh_pylut.runtime.paths import DATA_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import DATA_ROOT, resolve_path
 from soh_pylut.utils.config import to_plain_dict
 from soh_pylut.utils.io import (
     ensure_dir,
@@ -36,7 +36,6 @@ def run_data_build(
     return build_dataset_version(
         payload.get("dataset_build", payload),
         root=context.root if context else None,
-        allow_absolute=context.allow_absolute_paths if context else True,
     )
 
 
@@ -87,13 +86,7 @@ def build_dataset_version(
     ):
         raise ValueError("数据输出路径不能通过符号链接重定向")
 
-    output = resolve_under_root(
-        root,
-        cfg["output_root"],
-        allowed_root=DATA_ROOT,
-        field="dataset_build.output_root",
-        allow_absolute=allow_absolute,
-    )
+    output = resolve_path(root, cfg["output_root"])
     if (
         output.parent != root / DATA_ROOT
         or output.name != cfg["version"]

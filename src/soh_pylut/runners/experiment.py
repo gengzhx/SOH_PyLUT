@@ -9,6 +9,7 @@ from pathlib import Path
 import traceback
 from typing import Any
 from uuid import uuid4
+from tqdm.auto import tqdm
 
 from soh_pylut.experiments.results import (
     ExperimentError,
@@ -25,7 +26,7 @@ from soh_pylut.runtime.context import (
     RepositoryContext,
     require_repository_root,
 )
-from soh_pylut.runtime.paths import RUNS_ROOT, resolve_under_root
+from soh_pylut.runtime.paths import RUNS_ROOT, resolve_path
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import now_iso, read_yaml, write_yaml
 
@@ -183,6 +184,7 @@ def run_experiment(
     *,
     resume_dir: Path | None = None,
     on_job_update: Callable[[ExperimentJobResult], None] | None = None,
+    show_progress: bool = False
 ) -> ExperimentResult:
     """按顺序执行实验任务，支持固定目录断点续跑与进度回调。
 
@@ -213,26 +215,17 @@ def run_experiment(
 
     # 1. 若指定 resume_dir 且已有结果记录，则复用目录；否则新建目录。
     if resume_dir is not None:
-        output_dir = resolve_under_root(
-            repository.root,
-            resume_dir,
-            allowed_root=RUNS_ROOT,
-            field="experiment.resume_dir",
-            allow_absolute=repository.allow_absolute_paths,
-        )
+        output_dir = resolve_path(repository.root, resume_dir)
     else:
         timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         experiment_id = f"{timestamp}-{uuid4().hex[:8]}"
-        output_dir = resolve_under_root(
+        output_dir = resolve_path(
             repository.root,
             (
                 Path(settings.get("output_dir", "runs/experiments"))
                 / settings["name"]
                 / experiment_id
-            ),
-            allowed_root=RUNS_ROOT,
-            field="experiment.output_dir",
-            allow_absolute=repository.allow_absolute_paths,
+            )
         )
 
     result_file = output_dir / "experiment_result.yaml"
@@ -264,25 +257,31 @@ def run_experiment(
         _save_progress(state)
 
         # 2. 按配置顺序执行任务；已成功的任务直接跳过。
-        for job in state["jobs"]:
-            if job["status"] == "success":
+        with tqdm(
+            state["jobs"],
+            desc=state["name"],
+            unit="job",
+            disable=not show_progress,
+        ) as jobs:
+            for job in jobs:
+                if job["status"] == "success":
+                    if on_job_update is not None:
+                        on_job_update(job)
+                    continue
+
+                current_job = job
+                job["status"] = "running"
+                job["started_at"] = now_iso()
+                job["error"] = None
+                _save_progress(state)
+
+                job_dir = output_dir / "jobs" / f"{job['index']:03d}"
+                _run_job(job, repository, job_dir, on_error)
+
+                _save_progress(state)
                 if on_job_update is not None:
                     on_job_update(job)
-                continue
-
-            current_job = job
-            job["status"] = "running"
-            job["started_at"] = now_iso()
-            job["error"] = None
-            _save_progress(state)
-
-            job_dir = output_dir / "jobs" / f"{job['index']:03d}"
-            _run_job(job, repository, job_dir, on_error)
-
-            _save_progress(state)
-            if on_job_update is not None:
-                on_job_update(job)
-            current_job = None
+                current_job = None
 
         # 4. 汇总整组任务的最终状态。
         has_failure = any(
