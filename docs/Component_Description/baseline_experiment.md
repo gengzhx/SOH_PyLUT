@@ -2,29 +2,28 @@
 
 ## 1. 职责与边界
 
-`workflows/baseline/run.py` 负责 PINN/PIKAN 损失系数搜索、六模型多 seed 独立训练、
-候选冻结和离线统一评价。它复用 `run_experiment → run_hpo/run_train`，不实现
-独立训练循环，不在公共 runner 中加入 SOH 分支，不使用测试结果反向选择系数。
+`workflows/baseline/run.py` 串联 PINN/PIKAN 损失系数搜索、六模型多 seed 独立训练，
+并分别评价搜索与训练产生的最佳 checkpoint。它复用 `run_experiment → run_hpo/run_train`，
+不实现独立训练循环，也不使用测试结果反向选择系数或模型。
 
-正式矩阵的实现与小规模路径验证不等于 116 次正式训练已经完成，更不预设
-PIKAN 具有最优预测精度或拐点误差。最终结论以冻结对象的实际评价为准。
+当前流程保存逐训练实例的指标，不计算跨 seed 统计、不判定模型胜出，
+也不自动把结果归档到 `record/`。小规模功能验证不等于 116 次正式训练已经完成。
 
 ## 2. 入口与配置
 
 | 路径                                        | 职责                                                  |
 | ------------------------------------------- | ----------------------------------------------------- |
-| `workflows/baseline/run.py`               | 阶段编排、预算展开、配置/代码来源记录、冻结清单       |
-| `workflows/baseline/report.py`            | 冻结候选对比、baseline 胜出判定与 CSV/YAML 导出       |
-| `workflows/baseline/summarize.py`         | 从实验结果重算 best checkpoint 综合指标               |
+| `workflows/baseline/run.py`               | 命令入口、阶段串联、选参传递及结果路径汇总 |
+| `workflows/baseline/stage.py`             | 加载实验清单与保存配置快照、按 seed 执行、收集最佳 checkpoint、评价及保存 YAML |
 | `configs/experiment/soh_baseline.yaml`    | 纯 `dlrun` 六模型训练清单，不含 workflow 私有字段    |
-| `configs/workflow/soh_baseline.yaml`      | 继承六模型清单并声明最终 seed、搜索 seed、搜索入口、评价角色 |
+| `configs/workflow/soh_baseline.yaml`      | 工作流元数据、搜索和训练清单引用、最终 seed 及评价角色 |
 | `configs/experiment/soh_loss_search.yaml` | 显式声明 PINN/PIKAN 两个 `type: hpo` job 及执行顺序 |
 | `configs/trainer/soh.yaml`                | 正式 epoch 预算及完整 split 的批数限制                |
 | `configs/training/soh_*.yaml`             | 六模型正式训练配方，继承同一 `soh_base`             |
 | `configs/hpo/soh_physics_loss.yaml`       | 共享的 7×7 权重网格与验证 MSE 目标                   |
 | `configs/hpo/soh_{pinn,pikan}_loss.yaml`  | 两个物理模型的具名搜索入口                            |
 | `src/soh_pylut/evaluation/evaluator.py`   | 原 Task / checkpoint 评价及双端点轨迹收集             |
-| `src/soh_pylut/evaluation/trajectory.py`  | 逐电池指标汇总与跨 seed 通用统计聚合                  |
+| `src/soh_pylut/evaluation/trajectory.py`  | 逐电池轨迹与误差汇总                              |
 | `src/soh_pylut/evaluation/knee.py`        | 连续铰链拟合的拐点检测与百分比误差                    |
 
 参数取值以配置为准。当前正式训练使用 HUST 固定数据版本、batch size 512、
@@ -38,60 +37,65 @@ PIKAN 具有最优预测精度或拐点误差。最终结论以冻结对象的�
 
 搜索训练 seed 为 42，最终六模型各使用 `[0,1,2]`，因此共有 98 次搜索训练及
 18 次独立训练。最终训练只继承所选 alpha/beta，重新初始化模型及优化器，
-不将搜索权重当成最终 seed 样本。训练和搜索始终关闭 post-fit Test，
-全部最终模型冻结后才执行指定角色的统一评价。
+不加载搜索权重。正式搜索配方关闭 post-fit Test，最终训练由 workflow 强制关闭；
+两组最佳 checkpoint 均在全部最终训练完成后才评价。
 
-`baseline.search_config` 引用 `experiment/soh_loss_search`，搜索 job 的名称必须
-与最终训练清单中的模型名称对应，以便传递各自最优系数。HPO job 的名称、类型、
-配置入口、顺序和实验异常策略直接由该 YAML 声明，workflow 不再动态构造 job。
-workflow 只叠加本次运行的覆盖参数，保持普通 `run_experiment` 接口不变。
-覆盖顺序为 job 自身 overrides、`baseline.hpo_overrides`；内部训练的固定覆盖
-之后再叠加 `baseline.training_overrides`，最后固定搜索 seed、独立初始化与关闭 Test。
+主要配置字段：
 
-现有 SOH smoke 配置已替换为正式配置；轻量验证通过同一入口的覆盖参数表达，
-不另行维护简化模型、简化 loss 或另一套训练配方。
+| 字段 | 用途 |
+| --- | --- |
+| `workflow.name`、`workflow.output_dir` | 运行名称与运行目录根路径 |
+| `search.config_name`、`train.config_name` | 引用两份独立实验清单，由 `prepare_baseline()` 加载并保存快照 |
+| `search.overrides`、`train.overrides` | 仅覆盖各自引用的实验清单 |
+| `train.seeds` | 每个 seed 执行一次完整的六模型清单，分别保存实验记录 |
+| `train.training_overrides` | 仅覆盖最终训练配方；不会传给 HPO 内部训练 |
+| `summary.split` | 搜索与最终训练 checkpoint 共用的评价角色：`val` 或 `test` |
+
+当前 YAML 中的 `workflow.export_dir` 尚未被入口消费。
+
+搜索清单直接交给公共 runner。搜索预算由 `hpo/` 配方或搜索清单中
+`experiment.jobs[].overrides` 指定；HPO 内部训练的预算、训练 seed 等由 `hpo.overrides` 指定。
+最终训练按清单中的 job 名称匹配搜索结果，覆盖顺序为 job 自身 overrides、
+`train.training_overrides`、匹配到的最优参数，最后设置运行名、seed、`run.ckpt_path=null`
+及 `execution.post_fit_test=false`。未参加搜索的模型沿用原配方及最终训练的覆盖。
+
+两阶段均用 `collect_models()` 返回按执行顺序排列的模型列表，记录来源、job 名称、
+实际训练 seed、训练配置路径和最佳 checkpoint。HPO 每个 job 只返回最优 trial，
+并额外附带供最终训练消费的 `best_params`。
 
 ## 3. 使用方式
 
-在仓库根目录检查整个矩阵的配置组合和训练次数，不开始训练：
-
-```bash
-uv run --frozen python workflows/baseline/run.py --validate-only
-```
-
-GPU 小规模验证：六模型单 seed、每个物理模型两个 trial、两轮各两个训练/验证批次；
-仍使用 batch size 512，最终离线评价使用完整验证集，不执行测试评价：
-
-```bash
-uv run --frozen python workflows/baseline/run.py \
-  experiment.name=hust_baseline_gpu_validation \
-  'baseline.seeds=[0]' \
-  'baseline.hpo_overrides=["hpo.n_trials=2"]' \
-  'baseline.training_overrides=["trainer.max_epochs=2","trainer.limit_train_batches=2","trainer.limit_val_batches=2","runtime.dataloader.num_workers=0"]' \
-  baseline.evaluation_stage=val
-```
-
-两轮验证会相应缩短 scheduler 预算，仅证明 GPU/自动微分/保存恢复/导出路径可用，
-不能作为收敛或正式性能排序的证据。
-
-正式全量实验（计算预算经确认后另行启动）：
+在仓库根目录、HUST 数据版本就绪后执行：
 
 ```bash
 uv run --frozen python workflows/baseline/run.py
 ```
 
-`dlrun --config-name=experiment/soh_baseline` 只执行纯实验 YAML 中的六个单 seed 训练 job，
-不执行 workflow 入口（`configs/workflow/soh_baseline.yaml`）的搜索、seed 展开、参数传递或冻结评价，不能代替上述完整命令。
-单独训练仍可使用 `dltrain --config-name=training/soh_<model>`。
+上面的命令按正式预算运行。可通过 `--config-name` 选择其他 workflow 配置，
+或追加 Hydra 覆盖，例如 `workflow.name=hust_baseline_val summary.split=val`。
+要做轻量验证，应**分别**缩减两阶段的预算：在搜索清单的两个 HPO job 上覆盖
+`hpo.n_trials` 和 `hpo.overrides`；最终训练通过 `train.seeds` 和
+`train.training_overrides` 缩减规模。重写 `hpo.overrides` 时应保留搜索 seed 和关闭
+post-fit Test 的设置。CPU fixture 提供了可运行示例，见第 5 节。
 
-搜索实验本身可以直接交给公共 CLI：
+续跑时将 `RUN_DIR` 设为原工作流的 `output_dir`：
+
+```bash
+uv run --frozen python workflows/baseline/run.py --resume "$RUN_DIR"
+```
+
+续跑读取原目录的 `config.yaml`，不重新组合当前 workflow 配置。按实验记录跳过已成功
+的 job，未成功 job 重新执行；两份评价 YAML 都会重算。未完成 job 仍从其配方加载配置，
+因此续跑期间应保持关联配方与数据不变。该入口没有 `--validate-only`；
+若只想组合两份默认实验清单，可用公共 CLI（不加载子 job 配方，也不开始训练）：
 
 ```bash
 uv run --frozen dlrun --config-name=experiment/soh_loss_search --validate-only
+uv run --frozen dlrun --config-name=experiment/soh_baseline --validate-only
 ```
 
-去掉 `--validate-only` 将按该配置执行两项完整 HPO，不执行后续独立 seed 训练
-或冻结评价，也不自动使用外层 workflow 的预算覆盖。完整基线实验仍使用 `run.py`。
+去掉 `--validate-only` 只执行各自的清单，不会串联选参、独立多 seed 训练或评价。
+单独训练一个模型可使用 `dltrain --config-name=training/soh_pikan` 等具名入口。
 
 ## 4. 输入输出及指标口径
 
@@ -101,13 +105,10 @@ uv run --frozen dlrun --config-name=experiment/soh_loss_search --validate-only
 [物理训练](soh_physics_training.md)；数据预处理仍是逐 CSV 全生命周期归一化，
 不是在线无未来信息协议，见 [数据组件](soh_data.md)。
 
-- 原 Task 的 MAE/MAPE/MSE/RMSE 仍按 `x1/y1` 样本统计，主精度指标为 RMSE。
+- 两组模型均在指定的完整 split 上评价。原 Task 的 MAE/MAPE/MSE/RMSE 与样本数仍按
+  `x1/y1` 统计，键名为 `<split>/y/<metric>`；MAPE 保留比例，不隐式乘 100。
 - 轨迹收集预测 pair 两端，按 `(battery_index,cycle_index)` 排序去重；
   重复端点优先采用 x1，补入每条轨迹的最后一个 x2，不混合不同电池。
-- 预测 CSV 的 `in_regression` 区分参与原回归指标的 x1 与仅补齐轨迹的末端 x2；
-  不应把整个轨迹 CSV 直接当成原回归视图。
-- 逐电池回归统计复用 `SOHRegressionMetric`。所有回归误差保持 SOH 比例单位，
-  MAPE 为比例，不隐式乘 100。
 - 拐点位置使用原始 CSV 行序坐标，检测器归一化为观测跨度上的 `[0,1]`。
   对真实曲线与预测曲线使用同一连续铰链拟合、平滑和 BIC 判据。
 
@@ -117,51 +118,49 @@ $$
 
 该定义不是“除以真实拐点循环数”的相对误差。真实拐点不可用时记为
 `true_missing`、误差为空；真实存在但预测未检出时记为 `pred_missing`、误差为 100%。
-逐 seed 拐点分数为真实拐点可评价电池的等权均值，另报可评价数和缺失数，
-不因预测是否成功检出而改变评价电池集合。
+每个 checkpoint 的 `knee_error_percent` 为真实拐点可评价电池的等权均值；
+无可评价电池时为 `null`。不额外保存轨迹、逐电池明细、缺失计数或 CSV。
 
-模型汇总对配置指定的独立 seed 分数取均值和样本标准差（ddof=1），单 seed
-标准差为空，不伪装成零方差。RMSE 与拐点误差分别排名，不构造未定义的混合分数；
-存在不可评价 seed 时不以缩小样本集合产生拐点排名。并列最低者均列为 winner。
-`pikan_best_both` 只描述当前配置下的观测均值排名，不表示统计显著或全局最优。
-
-每次运行新建 `runs/baseline/<name>/<id>/`：
+新运行按 `<workflow.output_dir>/<workflow.name>/<id>/` 创建目录，默认结构如下：
 
 ```text
-config.yaml / plan.yaml / provenance.yaml / workflow_result.yaml
-selected_params.yaml
-frozen_models.yaml
-experiments/...                         # 搜索和最终训练的公共实验记录
+config.yaml
+experiments/
+    search/experiment_result.yaml
+    final/seed_<seed>/experiment_result.yaml
 evaluation/
-    predictions/<model>_seed_<seed>.csv
-    per_battery_metrics.csv
-    runs.csv
-    summary.csv / summary.yaml
+    search/summary.yaml
+    train/summary.yaml
 ```
 
-公共 runner 仍在原有 `runs/` 子目录保存 checkpoint 和 HPO 产物。
-冻结清单绑定全部最终 checkpoint、已解析训练配置及数据清单的 SHA-256；
-评价还核对所用 NPZ 与数据清单，避免冻结后悄悄换权重、配置或数据。
-`provenance.yaml` 保存 Git revision、相关 Python/YAML 文件摘要、PyTorch/CUDA 构建信息；
-工作树未提交的实现也有独立内容摘要，不把 Git revision 当成完整代码身份。
+每份 `summary.yaml` 是 `{模型序号: {config, path, metrics}}` 的映射，整数键各自从 `1` 开始。
+`config` 是实际训练使用的完整解析配置（含 `run.seed`），`path` 指向最佳 checkpoint，
+`metrics` 保存回归指标、样本数和拐点误差。搜索组按 HPO job 顺序，训练组先按 seed、
+再按训练 job 顺序；默认预算完成后分别有 2 条和 18 条记录。
+
+`run_baseline()` 返回 `output_dir`、`search_result`、按 seed 索引的 `training_results`、
+以及以 `search`、`train` 为键的 `evaluation_summaries`。公共 runner 仍按各自配置
+保存 checkpoint、job 配置和 HPO 结果，workflow 不另存冻结清单，也不复制权重。
 
 ## 5. 验证与限制
 
-`src/soh_pylut/tests/test_baseline_workflow.py` 覆盖声明式 HPO job 的加载、顺序与覆盖优先级、
-完整预算展开、49 组不重复网格、
-冻结参数传递、不复用搜索权重、端点去重与电池隔离、拐点缺失规则、排名不预设
-PIKAN 领先、冻结完整性检查，以及 fixture 上的真实搜索/训练/测试/导出闭环。
-自动测试缩减运行规模，但使用同一正式配置和公共 runner。
+`src/soh_pylut/tests/test_baseline_workflow.py` 覆盖配置快照、49 组不重复网格、
+端点去重、拐点缺失规则及小规模 CPU 端到端路径。CPU fixture 中两个 HPO job 各运行
+两个 trial，六模型各运行两个独立 seed；测试验证参数传递、不复用搜索权重、完整 split
+评价、两份 YAML 的条目与指标，以及只重试失败 job 的续跑行为。
 
-已通过 CPU fixture 上的完整编排闭环，以及真实 HUST 的单 GPU float32 小规模验证：
-batch size 512、每项两轮各两个训练/验证批次、两个物理模型各两个 trial、
-六模型各一个独立 seed；随后完整评价 8 块验证电池的 12,875 个 x1 样本。
-该 GPU 路径包含物理输入自动微分、checkpoint 恢复、轨迹去重与拐点导出，
-没有执行真实 HUST 测试集评价，也没有执行完整 116 次正式训练。
+不使用真实 HUST 数据即可运行该验证：
 
-本编排只支持串行执行；现有 HPO 使用内存 Study，不提供数据库恢复，
-中断或 trial 普通异常会停止当前搜索，不能假设已有 trial 会自动跳过。
-异常保留原语义，阶段记录标为 failed/interrupted，不给失败样本填零分。
+```bash
+uv run --frozen python -m pytest -q src/soh_pylut/tests/test_baseline_workflow.py
+```
+
+早期版本曾完成真实 HUST 的单 GPU 小规模训练和完整验证集评价；当前输出契约以 CPU
+fixture 验证为准，未验证完整 116 次训练或真实 HUST 的测试集性能。
+
+只支持串行执行。HPO 使用内存 Study：续跑可跳过已成功的 HPO job，但未成功的 HPO job
+从头搜索，不恢复到单个 trial；最终训练的 job 重试也不等同于从 Lightning checkpoint 续训。
+有 job 未成功时，工作流不会继续到评价，不伪造失败样本分数。
 
 关闭测试计算不等于严格封存测试标签：现有 Reader 仍一次加载三个 split，
 本方案保证测试不参与损失、checkpoint 选择及参数选择，但不宣称实现了物理访问隔离。

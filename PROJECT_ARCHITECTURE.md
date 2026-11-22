@@ -12,7 +12,8 @@
 不包含原始电池名映射表。
 SOH Dataset、六模型、物理 Task、正式配方和最佳 checkpoint 综合评价已实现。
 HUST 六模型已有 CPU 及单 GPU 小规模功能验证，并接入 49 组损失权重搜索、独立 seed 训练和
-冻结后的逐电池拐点评价；完整正式训练矩阵与性能结论仍需实际计算确认。
+最佳 checkpoint 的回归及逐电池拐点评价；当前 workflow 的两份评价 YAML 已通过 CPU fixture，
+完整正式训练矩阵与性能结论仍需实际计算确认。
 R32 语义的活动边剪枝、Float/B4/B8/B16 LUT、压缩资产和冻结评价已实现。
 Compression 已收敛为纯转换，剪枝微调统一迁入 Postcalibration；该阶段支持
 三位宽数据/物理/零标签校准（纯 PDE 或显式 SOH 锚点先验）、电池/循环端点预算、精确训练电池选择与双池范围控制、
@@ -109,12 +110,11 @@ Compression 已收敛为纯转换，剪枝微调统一迁入 Postcalibration；�
 
 上述 SOH 构建及六模型训练链已实现，SOH 配方默认为正式预算；
 小规模验证通过同一路径覆盖预算，不另行维护 smoke 配置。
-`run_experiment` 保存各 job 配置；`workflows/baseline/summarize.py` 调用
-`evaluation/evaluator.py`，使用原 Task 重算最佳 checkpoint 的样本级指标。
 `workflows/baseline/run.py` 在公共 train/HPO 能力之上组织完整基线实验，
-搜索清单由 `configs/experiment/soh_loss_search.yaml` 显式声明两个 HPO job，
-workflow 在搜索结束后传递最优系数并展开最终 seed 训练，不修改公共 runner，
-再通过 `workflows/baseline/report.py` 编排 `evaluation/trajectory.py` 和 `knee.py` 导出逐电池轨迹与拐点指标。
+`stage.py` 加载独立的搜索和六模型训练清单。搜索结束后只传递各模型的最优系数，
+每个最终 seed 独立调用公共实验 runner。随后使用原 Task 对两组最佳 checkpoint
+重算回归指标及逐电池拐点误差，分别保存 YAML，不输出轨迹或跨 seed 排名。
+配置、续跑与产物契约见 [正式基线实验](docs/Component_Description/baseline_experiment.md)。
 压缩已通过 `src/soh_pylut/runners/compress.py`（支持 `dlrun` 的 `type: compress` job 与 `workflows/compression/run.py` 薄入口）接入 `compression/modeling/evaluation`，
 零训练转换按明确 split 读取输入。剪枝微调配方 `training/soh_pruned_pikan`
 保留独立 `dltrain` 能力，但调度和数据权限已归后校准阶段；全部最终资产冻结后才评价。
@@ -263,8 +263,8 @@ workflows/
 │   ├── build.py                    # 组织四源构建，调用统一构建入口
 │   └── summarize.py                # 清洗和数据质量汇总
 ├── baseline/
-│   ├── run.py                      # 已实现：搜索、独立 seed 训练、冻结与统一评价
-│   └── summarize.py
+│   ├── run.py                      # 已实现：串联搜索、独立 seed 训练和分组评价
+│   └── stage.py                    # 已实现：配置快照、阶段执行、最佳 checkpoint 评价汇总
 ├── compression/
 │   └── run.py                      # 已实现：无训练剪枝/LUT/量化/可选冻结评价
 ├── postcalibration/
@@ -287,12 +287,13 @@ workflows/
 - 阶段脚本从仓库环境调用 `soh_pylut`，不复制 loss、metric、剪枝或量化算法。
 - 基础训练、剪枝微调和后校准最终均调用 `run_train`，不在脚本中另写 epoch/batch 循环。
 - 参数来自配置，脚本不硬编码模型规模、seed、训练预算和数据集路径。
-- 跨阶段通过明确的数据或资产 manifest 衔接，不通过其他脚本的全局变量传递状态。
+- 跨阶段通过明确的结果、数据或资产引用衔接，不通过其他脚本的全局变量传递状态。
 - 可复用逻辑放回包内，不以相互导入阶段脚本代替组件接口。
-- 搜索与模型选择只使用相应验证角色，按配置关闭候选训练后的 Test；冻结对象后再执行正式评价。
+- 搜索与模型选择只使用相应验证角色，按配置关闭候选训练后的 Test；确定评价对象后再执行正式评价。
 - 零训练转换和评价不伪装成零 epoch 的训练，不隐式构造无关数据角色。
 
-当前 `run_experiment` 已支持串行 `train`、`hpo`、`compress` job，但仍不支持通用任务依赖图和自动多 seed 矩阵展开。
+当前 `run_experiment` 已支持串行 `train`、`hpo`、`compress` job 及指定目录按 job 续跑，
+但仍不支持通用任务依赖图和自动多 seed 矩阵展开。
 多阶段串联、跨阶段交接（如搜索结果向多 seed 训练传递）及论文统计导出由 `workflows/` 组织；
 压缩执行本身位于包内 `runners/compress.py`，只做无训练转换。
 后校准阶段由 `workflows/postcalibration/run.py` 调用 `runners/postcalibrate.py`；
@@ -321,7 +322,7 @@ workflows/
 | `postcalibration/` | `soh_pikan`、`soh_few_battery` 与显式先验对照 `soh_physics_anchor`；声明资产、方法、训练电池数量/编号及选择 seed、标签比例、双池范围、级联及完整评价 |
 | `evaluation/` | 评价资产、数据角色、指标、统计和导出方案 |
 | `experiment/` | 纯 `dlrun` 实验清单：`soh_baseline.yaml`（六模型训练）、`soh_loss_search.yaml`（两项 HPO）、`soh_compression.yaml`（压缩 job） |
-| `workflow/` | `soh_baseline`、`soh_compression`、`soh_postcalibration` 阶段入口 |
+| `workflow/` | 工作流元数据、阶段配置引用和阶段参数；当前 `soh_baseline` 已接入，压缩与后校准仍直接消费对应操作配置 |
 | `trainer/`、`callbacks/` | Trainer 行为、checkpoint、早停及训练事件 |
 | `runtime/`、`tracking/` | 运行资源、设备精度和记录方式 |
 

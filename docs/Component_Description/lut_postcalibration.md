@@ -26,7 +26,7 @@ Compression 现在只做剪枝、采样和量化；`finetune` 配置不再有效
 | `configs/postcalibration/soh_pikan.yaml` | 继承 `postcalibrate.yaml` 的具名阶段方案 |
 | `configs/postcalibration/soh_few_battery.yaml` | 1/2/3 块训练电池的严格少电池方案 |
 | `configs/postcalibration/soh_physics_anchor.yaml` | 未校准、纯 PDE、PDE＋物理锚点的零标签对照方案 |
-| `configs/workflow/soh_postcalibration.yaml` | 阶段 workflow 入口 |
+| `configs/workflow/soh_postcalibration.yaml` | 后校准阶段引用声明，当前入口尚不解析 `calibrate` 节点 |
 | `configs/training/soh_{pruned_pikan,lut_postcalibration}.yaml` | 可通过 `dltrain` 独立启动的训练配方 |
 
 ```text
@@ -212,8 +212,12 @@ uv run --frozen dltrain --config-name=training/soh_lut_postcalibration \
 阶段入口对应 `calibration.physics_scope=all_train`。单次配方也可用 `data.train_battery_count=2`
 配合 `data.battery_selection_seed` 选电池；两种入口使用相同选择函数。
 
+当前阶段脚本直接消费 `postcalibration/` 下的具名配置。调用时显式传 `--config-name`，
+不使用尚未接入的默认 `workflow/soh_postcalibration`：
+
 ```bash
 uv run --frozen python workflows/postcalibration/run.py --validate-only \
+  --config-name=postcalibration/soh_pikan \
   'sources=[{id:M25_R8_B4,manifest_path:runs/ASSET/manifest.yaml}]'
 ```
 
@@ -221,6 +225,7 @@ uv run --frozen python workflows/postcalibration/run.py --validate-only \
 
 ```bash
 uv run --frozen python workflows/postcalibration/run.py \
+  --config-name=postcalibration/soh_pikan \
   'sources=[{id:M25_R8_B4,manifest_path:runs/ASSET/manifest.yaml}]' \
   'calibration.label_fractions=[0.0,0.1]' \
   'evaluation.splits=[val]' \

@@ -67,7 +67,7 @@ uv run dlbuild-data dataset_build=XJTU --validate-only
 `cli.run_experiment()` 使用内部操作名 `experiment`，默认加载 `experiment.yaml`；
 `OPERATIONS["experiment"]` 分发到 `soh_pylut.runners.experiment.run_experiment`。
 六模型单 seed 训练清单通过 `dlrun --config-name=experiment/soh_baseline` 选择。
-包含权重搜索、多 seed 展开及冻结评价的完整流程使用
+包含损失权重搜索、独立多 seed 训练及两组最佳 checkpoint 评价的完整流程使用
 [`workflows/baseline/run.py`](../Component_Description/baseline_experiment.md)，不由公共 CLI 自动展开。
 `continue` 策略下即使正常返回，整体 `status: failed` 仍对应 CLI 退出码 `1`；详见 [实验编排模块文档](run_experiment.md)。
 

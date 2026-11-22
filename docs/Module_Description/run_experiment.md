@@ -41,16 +41,22 @@
 | `src/soh_pylut/utils/config.py`         | Hydra 配置组合与普通字典转换           |
 | `src/soh_pylut/cli.py`                  | 命令参数、顶层配置组合及操作分发       |
 | `configs/experiment.yaml`                 | 公共默认实验配置                       |
-| `configs/experiment/synthetic_suite.yaml` | 一项训练和两项 HPO 的具名示例          |
+| `configs/experiment/soh_baseline.yaml`、`soh_loss_search.yaml` | 六模型训练与两项 HPO 的独立清单 |
 
 公开接口：
 
 ```python
-run_experiment(cfg, context=None) -> ExperimentResult
+run_experiment(
+    cfg, context=None, *, resume_dir=None, on_job_update=None, show_progress=False
+) -> ExperimentResult
 ```
 
 - `cfg`：已经组合并解析的实验配置字典，包含根级 `experiment` 节点，不是训练配置。
-- `context`：`RepositoryContext`，提供仓库位置和路径策略；未提供时要求当前目录为仓库根目录。
+- `context`：`RepositoryContext`，提供仓库位置；未提供时要求当前目录为仓库根目录。
+- `resume_dir`：可选固定实验目录。已有 `experiment_result.yaml` 时加载其中的 job 记录，
+  跳过已成功 job；没有结果文件时在该目录启动新实验。
+- `on_job_update`：可选回调，接收刚执行完且已保存的 job，或续跑时跳过的成功 job。
+- `show_progress`：默认关闭；开启后显示以实验名称为标题的 job 级进度条，不依赖回调。
 - 返回值：可序列化的实验结果字典；`continue` 策略下允许正常返回 `status: failed`。
 - 默认失败、中断或实验记录写入失败时抛出异常，不保证返回结果；已成功写入的文件可供排查。
 
@@ -92,7 +98,7 @@ experiment:
 
 | 字段                      | 含义与默认行为                                                                          |
 | ------------------------- | --------------------------------------------------------------------------------------- |
-| `experiment.name`       | 整组实验的名称，用于实验记录目录，不覆盖训练的 `run.experiment`                       |
+| `experiment.name`       | 整组实验名称，用于默认记录目录及进度条，不覆盖训练的 `run.experiment` |
 | `experiment.output_dir` | 实验记录基础目录，缺省为 `runs/experiments`                                           |
 | `experiment.on_error`   | `raise` 表示任务失败后停止；`continue` 表示记录普通任务失败后继续；缺省为 `raise` |
 | `experiment.jobs`       | 按顺序执行的任务列表                                                                    |
@@ -101,8 +107,8 @@ experiment:
 | `jobs[].config_name`    | 对应操作的完整 Hydra 配置入口，不带 `.yaml` 后缀                                      |
 | `jobs[].overrides`      | 应用于该配置入口的 Hydra 覆盖表达式；缺省为空列表                                       |
 
-CLI 下 `output_dir` 必须是仓库相对路径，解析后的完整实验目录必须位于仓库 `runs/` 范围内。
-Python 调用是否接受绝对路径由 `RepositoryContext` 决定，但仍受 `runs/` 范围约束。
+`output_dir` 和 `resume_dir` 的相对路径以仓库根目录为基准，也可以传绝对路径。
+`resume_dir` 优先于默认的实验名称、时间戳目录结构。
 
 `jobs` 是列表，具名方案重新声明它时会替换父列表，不会按任务名称自动合并。
 当前不消费旧设计中的 `training_configs` 和 `matrix` 字段，也没有独立的 `matrix` 任务类型。
@@ -130,7 +136,6 @@ overrides:
 重写 `hpo.overrides` 会替换原列表，必须保留搜索期间关闭测试的设置及其他必要覆盖。
 实验 runner 不自动修改测试策略、训练 seed 或采样 seed。
 `hpo.sampler.seed` 控制参数采样，`run.seed` 控制训练随机状态，二者不能混为一谈。
-现有 `synthetic_suite.yaml` 中两项搜索改变的是采样 seed，并不是两个训练 seed 的重复评估。
 
 每个 job 独立调用 `compose_config()`，再使用 `to_plain_dict()` 解析插值并生成普通字典。
 HPO 内部仍按自身流程保留训练配置插值，待采样参数覆盖后再解析，详见 [HPO 模块文档](run_hpo.md)。
@@ -142,17 +147,22 @@ HPO 内部仍按自身流程保留训练配置插值，待采样参数覆盖后�
 ### 4.1 准备目录、配置与初始记录
 
 1. 取得 `RepositoryContext`，读取实验设置。
-2. 在基础目录下按实验名称及时间戳、随机标识创建独立目录。
+2. 若未指定 `resume_dir`，按基础目录、实验名称、时间戳与随机标识创建独立目录；否则使用指定目录。
 3. `create_job_records()` 一次性为全部 job 创建初始记录，状态为 `pending`，结果和错误为 `None`。
 4. `collect_experiment_result()` 组装初始实验状态，状态为 `running`。
 5. 保存顶层实验配置，并调用 `_save_progress()` 写入初始进度。
 
 初始任务记录只是待执行条目的元数据，不是已经生成的训练结果，也不代表子任务配置已经加载。
+如果指定目录已有结果文件，则不重新初始化 job 或覆盖原 `experiment_config.yaml`：
+从结果文件恢复原 job 清单及其覆盖参数，将整体状态改回 `running`。
+尚未成功的 job 执行时仍会组合当前文件系统中的具名配方；续跑不是变更清单或配方的入口。
 
 ### 4.2 遍历执行 job
 
 ```python
 for job in state["jobs"]:
+    if job["status"] == "success":
+        continue  # 续跑时跳过已成功 job
     current_job = job
     job["status"] = "running"
     job["started_at"] = now_iso()
@@ -164,6 +174,9 @@ for job in state["jobs"]:
     _save_progress(state)
     current_job = None
 ```
+
+上例省略进度条和回调。`show_progress=True` 时，总量是实验记录中的 job 数，
+已成功而跳过的 job 也计入进度；单次 HPO 只算一个 job，不展示 trial 进度。
 
 `_run_job()` 负责组合任务配置、保存 `config.yaml`，再按 `type` 调用 `run_train`、`run_hpo` 或 `run_compress`。
 成功后，它把返回结果的独立副本放入 `job["result"]`，并更新状态和结束时间；普通失败交由 `_handle_job_error()` 处理。
@@ -205,7 +218,7 @@ for job in state["jobs"]:
 | `error`                       | 传播到实验层的异常摘要；无整体异常时为 `None`                                               |
 
 每条 `ExperimentJobResult` 记录任务序号、名称、类型、配置入口、overrides、状态、起止时间、配置快照路径、结果及错误。
-`result` 成功时为 `TrainResult` 或 `HpoResult`，失败或尚未完成时为 `None`。
+成功的 job 中，`result` 是对应 runner 的返回值（训练、搜索或压缩结果）。
 `error` 包含 `type`、`message` 和 `traceback_path`。
 
 `continue` 下可能出现整体 `status: failed` 但整体 `error: null`：失败已在各 job 中记录，没有异常传播到实验层。
@@ -273,7 +286,8 @@ runs/experiments/<experiment.name>/<时间戳-标识>/
 Optuna 剪枝由 HPO 自行处理，不把每个被剪枝的 trial 直接算作失败的实验 job。
 
 准备仓库上下文、解析并创建实验目录、创建初始记录发生在主函数的外层 `try` 之前；这些步骤失败时直接传播，不保证存在实验错误日志。
-正常运行中的任务边界保存可以减少信息丢失，但不能保证强制杀进程、断电或磁盘故障时完成收尾，也不提供自动恢复。
+正常运行中的任务边界保存可以减少信息丢失，但不能保证强制杀进程、断电或磁盘故障时完成收尾。
+恢复须显式传入原实验目录。
 
 ## 7. Agent 开发新任务的推荐流程
 
@@ -293,11 +307,10 @@ Optuna 剪枝由 HPO 自行处理，不把每个被剪枝的 trial 直接算作�
 
 ```bash
 uv run dlrun --validate-only
-uv run dlrun --config-name=experiment/synthetic_suite --validate-only
-uv run dlrun --config-name=experiment/synthetic_suite
+uv run dlrun --config-name=experiment/soh_baseline --validate-only
 ```
 
-默认 `dlrun` 加载 `experiment.yaml`，其当前默认任务是一项 synthetic 训练。
+默认 `dlrun` 加载 `experiment.yaml`，其当前默认任务是一项 SOH MLP 训练。
 `--validate-only` 只组合顶层实验配置，不调用实验 runner、不加载各 job 的配置、不检查运行路径或实例化组件。
 应分别检查被引用的训练和 HPO 配置，再执行小规模的混合实验；规模通过配置控制，不硬编码到 runner。
 
@@ -310,13 +323,16 @@ from soh_pylut.utils.config import compose_config, to_plain_dict
 cfg = to_plain_dict(
     compose_config(
         "configs",
-        config_name="experiment/synthetic_suite",
+        config_name="experiment/soh_baseline",
     )
 )
-result = run_experiment(cfg)
+result = run_experiment(cfg, show_progress=True)
 ```
 
 直接调用 runner 可以传入 `RepositoryContext`；`cli.run_experiment(cfg)` 则沿用公共 CLI 的 Python 分发接口。
+如需再次运行同一实验并跳过已成功 job，可传 `resume_dir=Path(result["output_dir"])`；
+如果之前执行抛出异常且还没有返回值，可从一开始指定固定目录，便于定位续跑入口。
+公共 `dlrun` 命令没有续跑或 job 级进度条开关；可在 Python runner 或调用它的 workflow 中启用。
 CLI 正常拿到结果时会打印 YAML，`status != "success"` 时退出码为 `1`。
 因此 `continue` 不是“始终返回退出码 0”；默认失败或中断则继续传播异常。
 
@@ -328,16 +344,18 @@ CLI 正常拿到结果时会打印 YAML，`status != "success"` 时退出码为 
 - 默认任务失败停止，后续任务仍为 `pending`；`continue` 能继续，但整体结果为 `failed`。
 - 用户中断、实验记录写入失败不会被 `continue` 忽略。
 - 状态计数、起止时间及错误日志与实际执行过程一致。
+- 指定原实验目录续跑时，只执行未成功的 job，不把一次 HPO 拆成多个恢复单元。
 
 ## 8. 当前支持范围与限制
 
 - 已有源码支持 `train`、`hpo`、`compress` 三种任务、顺序串行执行及 YAML 结果保存；源码存在不等于所有组合已通过验收。
-- 尚未提供并行调度、自动重试、断点恢复、依赖图、上游结果注入或自动最优参数重训。
+- 支持显式指定目录按 job 续跑；不恢复子任务内部训练进度，不提供并行调度、自动重试、依赖图或上游结果注入。
 - 当前没有自动矩阵展开、多 seed 统计、跨任务统一指标排名或额外的实验级 MLflow 父会话。
 - HPO 执行期间实验 job 保持 `running`，不会按 trial 更新实验进度；中断时也不保证导出完整的内存 Study 或 `HpoResult`。
 - `on_error` 没有独立的枚举校验；只有精确的 `continue` 允许普通任务失败后继续，其他值均按停止处理。开发时只使用文档约定的两个值。
 - 当前空 `jobs` 列表会返回零任务的 `success`；它不能证明训练链路已验证。
-- 当前仓库未提供专门的 `test_experiment.py`。本说明记录源码行为和验收要求，不宣称实验模块已经通过端到端训练、GPU 或分布式验证。
+- Baseline 的 CPU fixture 已验证 HPO/训练 job 及按 job 续跑，见
+  [正式基线实验](../Component_Description/baseline_experiment.md)；这不代表任意任务组合、GPU 或分布式模式均已验证。
 
 相关参考：
 

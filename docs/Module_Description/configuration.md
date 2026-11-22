@@ -59,11 +59,11 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 | 后校准阶段 | `configs/postcalibrate.yaml` | `configs/postcalibration/<方案名>.yaml` |
 | 实验编排   | `configs/experiment.yaml`    | `configs/experiment/<方案名>.yaml`    |
 | 超参数搜索 | `configs/hpo.yaml`           | `configs/hpo/<方案名>.yaml`           |
-| 跨阶段编排 | 继承对应阶段或 `experiment/` | `configs/workflow/<工作流名>.yaml` |
+| 跨阶段编排 | 无统一主配置；由 workflow 引用各阶段方案 | `configs/workflow/<工作流名>.yaml` |
 
 开发要求：
 
-- 通过 `defaults` 继承对应的默认主配置，仅声明当前任务需要的组件选择和参数覆盖，不复制整份默认配置。
+- 具名操作方案通过 `defaults` 继承对应的默认主配置，仅声明当前任务需要的组件选择和参数覆盖，不复制整份默认配置。
 - 任务专属的数据、模型、超参数和实验设置写入具名配置，不直接改写公共默认值。命令行覆盖可用于临时探索，需要长期复用的方案应保存为具名配置。
 - 只有公共接口、共享默认策略或基础能力发生变化时，才修改根级主配置。
 - 具名方案作为 Hydra 主配置使用时，通过 `--config-name` 显式选择；需要在根节点组合和覆盖字段时，声明 `# @package _global_`。
@@ -75,6 +75,19 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 分别通过 `dataset_build=synthetic` 和 `dataset_build=XJTU` 使用，不能直接当作完整主配置。
 新增的完整数据构建方案可以放在同一目录，但应显式继承 `/build_dataset`，
 并在根级 `dataset_build` 节点下覆盖任务参数。
+
+### 2.2 Workflow 配置
+
+跨阶段配置采用 `workflow` 元数据加顶层具名阶段的写法。`workflow` 放运行名称及工作流
+自己消费的路径等设置；实际操作参数继续由 `experiment/`、`hpo/`、`training/` 等方案持有。
+阶段若需加载独立方案，用 `config_name` 引用具名配置、用 `overrides` 覆盖该层配置。
+仅供阶段直接消费的参数留在对应阶段，例如 Baseline 的 `summary.split`。
+
+`overrides` 不会自动向下传递。例如 Baseline 的 `search.overrides` 作用于搜索实验清单，
+HPO job 的预算应在该清单的 job 或 HPO 配方里调整。阶段顺序、运行时参数传递及快照由
+各 workflow 入口负责，不存在通用 workflow runner。已接入的示例见
+[正式基线实验](../Component_Description/baseline_experiment.md)；文件采用相同写法
+不代表入口已经支持该配置。
 
 ## 3. 默认训练配置
 
@@ -720,7 +733,7 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 - tracking 不自动上传完整配置、源码或整个运行目录；关闭 tracking 的训练通过不能替代 MLflow 路径的验证。
 - GPU、分布式和续训需要分别验证，不能仅根据配置字段或 sync_dist 选项认定端到端行为已验收。
 - HPO 已实现单目标串行搜索、可选剪枝及 YAML 结果导出；当前使用内存 Study，不提供数据库恢复或并行 trial。详见 [HPO 模块文档](run_hpo.md)。
-- 实验编排已有串行 `train`/`hpo`/`compress` job、状态快照和异常策略实现；没有矩阵自动展开、依赖调度或统计聚合。顶层 `--validate-only` 不加载各 job 的配置，源码存在也不代表混合训练链路已通过验收，详见 [实验编排模块文档](run_experiment.md)。
+- 实验编排支持串行 `train`/`hpo`/`compress` job、状态快照、按 job 续跑和异常策略；没有矩阵自动展开、依赖调度或统计聚合。公共 CLI 的顶层 `--validate-only` 不加载各 job 的配置，详见 [实验编排模块文档](run_experiment.md)。
 
 ### 8.3 配置复用建议
 

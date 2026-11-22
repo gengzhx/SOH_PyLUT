@@ -29,17 +29,18 @@ pair 级划分。默认配方和原论文数字不能直接构成同协议对比
 | `configs/data/soh_hust_pairs.yaml`               | HUST 读取、无二次归一化及 DataLoader        |
 | `configs/model/soh_*.yaml`                       | 六模型结构和输入输出字段                    |
 | `configs/training/soh_base.yaml`、`soh_*.yaml` | 共享正式基础配方和六个具名入口           |
-| `configs/experiment/soh_baseline.yaml`     | 六个 train job 的有序清单与完整 workflow 设置 |
+| `configs/experiment/soh_baseline.yaml`     | 六个 train job 的有序清单，不含完整 workflow 设置 |
 | `src/soh_pylut/evaluation/evaluator.py`          | 原 Task 与最佳 checkpoint 独立评价        |
-| `workflows/baseline/{run,report,summarize}.py`    | 正式阶段编排、对比导出及独立重算综合指标 |
+| `workflows/baseline/{run,stage}.py`              | 搜索、分 seed 训练和最佳 checkpoint 评价编排 |
 
 ```text
 已构建 HUST 版本 → TemplateDataModule → SOHPairDataset → 默认 collate
     → 字典 batch → 张量网络/PhysicsSOHModel → Task → run_train
     → best/last checkpoint、train_result.yaml
 
-run_experiment → 六个 run_train，并保存各 job 的已解析配置
-    → summarize.py → 原 Task + best checkpoint → 综合指标 CSV/YAML
+run_experiment → 六个 run_train，并保存各 job 的已解析配置和训练结果
+完整 Baseline → 搜索 + 每个 seed 一次六模型实验
+    → 原 Task + 最佳 checkpoint → 搜索与最终训练各一份评价 YAML
 ```
 
 训练和评价不导入 `reference_code`。公共 runner 及原数据版本
@@ -112,15 +113,14 @@ SOH、MAE、RMSE 和 MAPE 都保持比例单位；MAPE 为 `0.01` 时表示 `1%`
 不能用于推断最佳 epoch 的其他指标。
 
 `soh_pylut.evaluation.evaluator.evaluate_checkpoint(cfg, checkpoint, stage="val", full_split=False, context=...)`
-接收原训练的已解析配置，在仓库 `runs/` 范围内读取 checkpoint，
+接收原训练的已解析配置和 checkpoint 路径（相对路径以仓库根目录为基准），
 仅恢复 Task/model 状态，再通过 `evaluate_task` 沿用相同 Task 的 validate/test 路径重算指标。
 它不恢复优化器、不训练、不写 checkpoint、不自动选择候选。
 单次 CLI 训练的调用方需自行保留原配置；实验 job 已自动保存 `config.yaml`。
 
 默认保留原配置批数限制；正式配方本身评价完整 split，`full_split=True` 可显式解除调用方的批数限制。
 返回值含数据根目录、checkpoint、stage、batch_limit 和指标。
-汇总脚本每次创建独立导出目录，生成 `summary.csv`、`summary.yaml`，
-保留失败/未运行 job 的状态，不填零分，不自动计算多 seed 置信区间。
+完整 workflow 如何指定评价角色、写入两份 `summary.yaml`，见 [正式基线实验](baseline_experiment.md)。
 
 ## 6. 最小用法
 
@@ -129,12 +129,12 @@ SOH、MAE、RMSE 和 MAPE 都保持比例单位；MAPE 为 `0.01` 时表示 `1%`
 ```bash
 uv run --frozen dltrain --config-name=training/soh_mlp --validate-only
 uv run --frozen dltrain --config-name=training/soh_pikan
-uv run --frozen python workflows/baseline/run.py --validate-only
+uv run --frozen dlrun --config-name=experiment/soh_baseline --validate-only
 ```
 
 前两条可替换为其余模型名称。训练入口默认使用正式预算，并关闭 post-fit Test。
 物理模型的 alpha/beta 来自配置，默认值不代表已完成选参；
-完整实验必须使用正式 workflow 先搜索系数，再组织独立 seed 训练和冻结评价。
+完整实验通过 [Baseline workflow](baseline_experiment.md) 先搜索系数，再组织独立 seed 训练和最佳 checkpoint 评价。
 轻量 CPU 验证可对同一配方覆盖 `runtime=cpu trainer.max_epochs=1
 trainer.limit_train_batches=1 trainer.limit_val_batches=1`，不能据此判断性能。
 
@@ -142,16 +142,8 @@ trainer.limit_train_batches=1 trainer.limit_val_batches=1`，不能据此判断�
 当前搜索范围已满足 `LinearLR` 的这一契约。若扩大搜索范围，必须同步定义
 相容的 warmup 设置，不应靠禁用异常绕过调度器约束。
 
-将 `EXPERIMENT_ID` 替换为上一步返回的实验目录名：
-
-```bash
-uv run --frozen python workflows/baseline/summarize.py \
-  runs/experiments/hust_baseline/EXPERIMENT_ID/experiment_result.yaml
-```
-
-默认按来源训练配置重算验证集；正式配方为完整验证集。
-`--full-split` 可解除来源配置的限制；`--stage test` 显式使用测试角色。
-本例不自动查找“最新”实验，也不根据 Test 反馈选模。
+如需对既有 `dlrun` 结果单独补评，使用其中的 `jobs[].config_path` 和
+`jobs[].result.best_checkpoint` 调用上面的 `evaluate_checkpoint()`；当前无独立补评命令。
 
 ## 7. 验证与限制
 
@@ -161,10 +153,11 @@ uv run --frozen python workflows/baseline/summarize.py \
   固定 seed 的参考观测值、KAN 一二阶导数和早停边界。
 - `test_soh_physics.py`：解析输入导数、损失归约、双网络梯度、全局指标及 LR。
 - `test_soh_baseline_training.py`：HUST fixture 从 CSV 构建到六模型实验，
-  最佳权重全 split 评价、fixture post-fit Test、epoch 边界续训、CSV/YAML 导出。
+  最佳权重全 split 评价、fixture post-fit Test、epoch 边界续训及缺失 checkpoint 错误。
+- `test_baseline_workflow.py`：搜索选参、双 seed 训练、按 job 续跑及两份评价 YAML。
 
 使用 `uv run --frozen python -m pytest -q` 运行完整测试。
-实际 HUST 六模型已通过单 GPU 小规模训练及完整验证集指标/拐点导出，
+实际 HUST 六模型曾完成单 GPU 小规模训练和完整验证集评价，
 验证边界见 [正式基线实验](baseline_experiment.md)；未完成正式矩阵或正式性能排序。
 
 另做本地只读参考核对：相同 seed、输入和 eval 状态下，六模型预测完全一致，

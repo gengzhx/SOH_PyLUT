@@ -198,6 +198,7 @@ uv run --frozen python workflows/compression/run.py \
 ```
 
 也可通过 `dlrun --config-name=experiment/soh_compression` 作为标准实验 job 调度压缩，或通过 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...` 单独启动剪枝微调。
+当前压缩脚本直接接收压缩或实验配置，不解析 `workflow/soh_compression` 中的 `compress` 阶段引用。
 剪枝微调现由后校准阶段负责，例如独立缩减训练：
 
 ```text
