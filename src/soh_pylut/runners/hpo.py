@@ -27,7 +27,12 @@ from soh_pylut.runtime.context import (
     require_repository_root,
 )
 from soh_pylut.runtime.paths import RUNS_ROOT, resolve_path
+from soh_pylut.runners.compress import run_compress
 
+STUDY_RUNNERS = {
+    "train": run_train,
+    "compress": run_compress,
+}
 
 
 def run_hpo(
@@ -57,30 +62,29 @@ def run_hpo(
     ) #
     hpo_cfg = cfg["hpo"] #获取hpo超参数
 
-    # 保留未解析的插值；采样参数写入后再解析完整训练配置。
-    base_train_cfg = compose_config(
+    study_type = hpo_cfg.get("study_type", "train")
+    if study_type not in STUDY_RUNNERS:
+        raise ValueError(f"unsupported hpo.study_type: {study_type}")
+    runner = STUDY_RUNNERS[study_type]
+
+    task_config_name = hpo_cfg.get("task_config") or hpo_cfg["training_config"]
+    base_task_cfg = compose_config(
         repository.root / "configs",
-        config_name=hpo_cfg["training_config"],
+        config_name=task_config_name,
         overrides=hpo_cfg.get("overrides", []),
     )
 
-    sampler = instantiate(
-        hpo_cfg["sampler"],
-        _convert_="all",
-    ) #定义采样器
-
-    pruner_cfg = hpo_cfg.get("pruner") #
-    pruner = (
-        optuna.pruners.NopPruner()
-        if pruner_cfg is None
-        else instantiate(pruner_cfg, _convert_="all")
-    ) #定义剪枝器
+    sampler_cfg = hpo_cfg.get("sampler")
+    sampler = (
+        None
+        if sampler_cfg is None
+        else instantiate(sampler_cfg, _convert_="all")
+    )
 
     study = optuna.create_study(
         study_name=hpo_cfg["study_name"],
         direction=hpo_cfg["direction"],
         sampler=sampler,
-        pruner=pruner,
     )
 
     def objective(trial: optuna.Trial) -> float:
@@ -91,8 +95,7 @@ def run_hpo(
         ) #获取trial提供的建议配置值
 
         # 每个 trial 都从独立副本开始，避免配置相互污染。
-        trial_cfg = deepcopy(base_train_cfg)
-
+        trial_cfg = deepcopy(base_task_cfg)
         for path, value in parameters.items():
             OmegaConf.update(
                 trial_cfg,
@@ -101,35 +104,23 @@ def run_hpo(
                 merge=False,
             ) #遍历建议配置，将值覆盖给train模板配置
 
-        train_cfg = to_plain_dict(trial_cfg)#
+        task_cfg = to_plain_dict(trial_cfg)#
 
         # 内存存储保留属性值的引用，独立快照不能被下游组件修改。
-        trial.set_user_attr("train_config", deepcopy(train_cfg))
+        trial.set_user_attr("train_config", deepcopy(task_cfg))
 
         callbacks: list[Callback] = []
 
-        if pruner_cfg is not None: #只有配置了剪枝器，才添加剪枝 Callback。
-            callbacks.append(
-                OptunaPruningCallback(
-                    trial=trial,
-                    monitor=hpo_cfg["pruning_monitor"],
-                )
-            )
-
-        train_result = run_train(
-            train_cfg,
+        task_result = runner(
+            task_cfg,
             context=repository,
-            callbacks=callbacks,
-        ) #调用runtrain来执行单次训练
-
-        trial.set_user_attr("train_result", train_result)
-
-        # 目标路径明确区分 selection.best_score 与 metrics.fit。
+        )
+        trial.set_user_attr("train_result", task_result)
         value = OmegaConf.select(
-            OmegaConf.create(train_result),
+            OmegaConf.create(task_result),
             hpo_cfg["objective"],
             throw_on_missing=True,
-        ) #OmegaConf.create将普通字典转换为 OmegaConf 配置对象，OmegaConf.select按路径读取字段值，获取train_result中需要作为超参数训练指标的数据
+        )
         return float(value)
 
     # 串行执行，避免多个训练共享进程级随机状态和运行环境。

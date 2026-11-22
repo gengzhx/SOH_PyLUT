@@ -2,16 +2,17 @@
 
 ## 1. 模块定位与基本原理
 
-`run_hpo` 使用 Optuna 组织超参数搜索，通过复用统一的 `run_train` 完成每个候选配置的训练与评估。
+`run_hpo` 使用 Optuna 组织单目标搜索，按 `hpo.study_type` 将每个候选分发给 `run_train`
+或 `run_compress`。训练搜索继续复用唯一的训练主干；压缩分发已存在，但内置压缩搜索方案尚未接通。
 
 基本调用关系为：
 
 ```text
 HPO 配置
-    → 读取训练配方
+    → 读取任务配方
     → 为当前 trial 采样参数
-    → 生成独立的训练配置
-    → run_train
+    → 生成独立的任务配置
+    → 对应 runner
     → 提取优化指标
     → Optuna 比较结果并指导后续采样
     → 汇总和保存最优结果
@@ -22,8 +23,8 @@ HPO 不维护另一套训练循环，也不理解具体任务的 batch、模型�
 需要注意：
 
 - Optuna 按 trial 逐次采样；TPE 等采样器可以利用历史结果指导后续搜索。
-- 参数覆盖发生在内存中的配置副本上，不修改原始训练配置文件。
-- 搜索得到的是当前搜索空间、训练预算和已完成 trial 范围内的最优结果，不保证全局最优。
+- 参数覆盖发生在内存中的配置副本上，不修改原始任务配置文件。
+- 搜索得到的是当前搜索空间、执行预算和已完成 trial 范围内的最优结果，不保证全局最优。
 - 普通深度学习任务的差异通过配置和可替换组件表达，不在 HPO runner 中增加任务专属分支。
 - 搜索结束后不会自动使用最优参数再次训练，也不会自动执行最终测试。
 
@@ -36,10 +37,11 @@ HPO 不维护另一套训练循环，也不理解具体任务的 batch、模型�
 | `src/soh_pylut/cli.py` | 命令解析、配置组合及操作分发 |
 | `src/soh_pylut/runners/hpo.py` | Study 与 trial 主编排 |
 | `src/soh_pylut/hpo/search_space.py` | 根据搜索空间采样参数 |
-| `src/soh_pylut/hpo/pruning.py` | 报告中间指标并执行剪枝 |
+| `src/soh_pylut/hpo/pruning.py` | 独立的 Lightning 剪枝 Callback，当前未由 HPO runner 注入 |
 | `src/soh_pylut/hpo/results.py` | 搜索结果组装与本地保存 |
 | `src/soh_pylut/utils/config.py` | 通用配置组合与字典转换 |
 | `src/soh_pylut/runners/train.py` | 单次训练主干 |
+| `src/soh_pylut/runners/compress.py` | 单次无训练转换，不返回评价指标 |
 | `src/soh_pylut/tests/test_hpo.py` | HPO 回归与真实训练测试 |
 
 公开入口：
@@ -70,8 +72,9 @@ uv run dlhpo
 
 ```yaml
 hpo:
+  study_type: train
   study_name: soh_mlp_lr
-  training_config: training/soh_mlp
+  task_config: training/soh_mlp
   n_trials: 20
 
   objective: selection.best_score
@@ -84,12 +87,7 @@ hpo:
     _target_: optuna.samplers.TPESampler
     seed: 42
 
-  search_space:
-    task.optimizer.lr:
-      type: float
-      low: 1.0e-4
-      high: 1.0e-1
-      log: true
+  search_space: {}
 ```
 
 主要字段：
@@ -97,21 +95,19 @@ hpo:
 | 字段 | 含义 |
 | --- | --- |
 | `study_name` | 搜索名称，不覆盖单次训练的 `run.experiment` |
-| `training_config` | 训练配方名称，例如 `training/soh_mlp` |
-| `n_trials` | 最多尝试的 trial 数，包含剪枝尝试 |
-| `objective` | 优化指标在 `TrainResult` 中的点路径 |
+| `study_type` | `train`（缺省）或 `compress`；决定调用的 runner |
+| `task_config` | 完整操作配置名，例如 `training/soh_mlp`；仅当未提供有效 `task_config` 时回退到旧 `training_config` |
+| `n_trials` | 最多尝试的 trial 数 |
+| `objective` | runner 返回结果中可转换为 `float` 的字段点路径 |
 | `direction` | 优化方向：`minimize` 或 `maximize` |
-| `overrides` | 应用于训练配方的固定 Hydra 覆盖表达式 |
-| `sampler` | 带 `_target_` 的 Optuna 采样器配置 |
+| `overrides` | 应用于任务配方的固定 Hydra 覆盖表达式 |
+| `sampler` | 带 `_target_` 的 Optuna 采样器配置；缺省或 `null` 时交给 Optuna 使用默认采样器 |
 | `search_space` | 参数路径到采样选项的映射 |
-| `pruner` | 可选剪枝器；缺省或 `null` 时不剪枝 |
-| `pruning_monitor` | 启用剪枝时报告的 Lightning 指标名称 |
 | `timeout` | 可选搜索时间预算，不强制中断正在执行的 trial |
 | `output_dir` | 搜索产物基础目录，默认 `runs/hpo` |
 
-CLI 中的 `hpo.output_dir` 必须使用仓库相对路径，解析后位于仓库 `runs/` 范围内，例如 `runs/hpo` 或 `runs/my_searches`，不接受绝对路径。
-该路径在搜索结束、保存前解析；`--validate-only` 不会执行这项路径检查。
-Python 调用是否接受绝对路径由 `RepositoryContext` 决定，但仍受 `runs/` 范围约束。
+`hpo.output_dir` 的相对路径以仓库根目录为基准。路径在搜索结束、保存前解析；
+`--validate-only` 不进入该步骤。
 
 采样器的 `seed` 与训练配方中的 `run.seed` 分别管理。前者控制参数采样，后者由 `run_train` 用于训练随机状态初始化。
 
@@ -129,7 +125,7 @@ defaults:
 
 hpo:
   study_name: my_task_search
-  training_config: training/my_task
+  task_config: training/my_task
 
   search_space:
     task.optimizer.lr:
@@ -170,7 +166,7 @@ Hydra 组合配置时，`search_space` 及其中的参数规格都是按字段�
 - 子方案只修改参数的 `type` 时，父规格中的其他选项不会自动删除。
 - 将某个旧选项设置为 `null` 不等于删除，它仍会作为关键字参数传给采样方法。
 
-例如，公共配置中的 `task.optimizer.lr` 为 `float`，具有 `low`、`high` 和 `log`。
+例如，`hpo/soh_mlp` 中的 `task.optimizer.lr` 为 `float`，具有 `low`、`high` 和 `log`。
 若子方案仅将其改成 `categorical` 并增加 `choices`，旧选项仍会被传给 `suggest_categorical()`，导致不支持的关键字参数异常。
 
 需要切换类型或取消继承的搜索项时，应清理旧规格，或先重置、再设置完整搜索空间。
@@ -179,42 +175,39 @@ Hydra 组合配置时，`search_space` 及其中的参数规格都是按字段�
 ```bash
 uv run dlhpo --config-name=hpo/soh_mlp \
   hpo.search_space=null \
-  'hpo.search_space={task.optimizer.lr:{type:categorical,choices:[0.001,0.01]}}' \
+  'hpo.search_space={task.optimizer.lr:{type:categorical,choices:[0.002,0.01]}}' \
   --validate-only
 ```
 
 两项覆盖必须按上述顺序一起使用，不能将 `search_space: null` 作为最终配置。
-重置会移除原先的全部搜索项，包括具名方案中的 batch size；需要保留的其他参数必须在新的映射中一并声明。
+重置会移除原先的全部搜索项；需要保留的其他参数必须在新的映射中一并声明。
 长期复用的方案还应明确其搜索空间继承关系，并检查最终组合结果，而不是只阅读子 YAML 中的字段。
 
 ## 4. 主编排流程
 
 主编排分为三个阶段：
 
-1. 组合基础训练配置，实例化采样器和剪枝器。
+1. 选择任务 runner，组合基础任务配置并按需实例化采样器。
 2. 由 Optuna 反复调用 `objective()`，执行当前 trial。
 3. 汇总并保存最优结果。
 
-### 4.1 准备基础训练配置与 Study
+### 4.1 准备基础任务配置与 Study
 
-`compose_config()` 根据 `training_config` 加载训练配方，并应用固定 `overrides`。
+`compose_config()` 根据 `task_config` 加载任务配方，并应用固定 `overrides`。
 
 此时保留未解析的 OmegaConf 插值。后续采样参数写入配置后，再解析完整配置，避免参数引用保留旧值。
 
 基础配置只组合一次，每个 trial 使用独立副本。
 
-随后通过 Hydra 的 `instantiate()` 创建采样器和可选剪枝器，并调用：
+随后按需通过 Hydra 的 `instantiate()` 创建采样器，并调用：
 
 ```python
 study = optuna.create_study(
     study_name=...,
     direction=...,
     sampler=...,
-    pruner=...,
 )
 ```
-
-没有配置剪枝器时使用 `NopPruner`。
 
 当前实现创建内存 Study，没有接入 Optuna 数据库存储或搜索恢复。
 
@@ -223,30 +216,29 @@ study = optuna.create_study(
 内部 `objective(trial)` 的执行顺序为：
 
 1. 使用 `suggest_parameters()` 为当前 trial 采样参数。
-2. 深拷贝基础训练配置，避免不同 trial 相互污染。
+2. 深拷贝基础任务配置，避免不同 trial 相互污染。
 3. 按参数点路径覆盖配置。
 4. 使用 `to_plain_dict()` 解析插值并转换为普通字典。
-5. 保存独立的训练配置快照。
-6. 按需创建剪枝 Callback。
-7. 调用统一的 `run_train`。
-8. 记录正常返回的 `TrainResult`。
-9. 提取目标指标并转换为 `float`，返回给 Optuna。
+5. 保存独立的任务配置快照。
+6. 调用选定的 `run_train` 或 `run_compress`。
+7. 记录正常返回的结果。
+8. 提取目标指标并转换为 `float`，返回给 Optuna。
 
 配置快照通过以下方式记录：
 
 ```python
-trial.set_user_attr("train_config", deepcopy(train_cfg))
+trial.set_user_attr("train_config", deepcopy(task_cfg))
 ```
 
-这里再次深拷贝，是为了将记录的配置与传给下游训练组件的对象隔离。当前 Optuna 内存存储不会保证复制传入的属性值。
+这里再次深拷贝，是为了将记录的配置与传给下游 runner 的对象隔离。当前 Optuna 内存存储不会保证复制传入的属性值。
 
-训练完成后记录：
+任务正常返回后记录：
 
 ```python
-trial.set_user_attr("train_result", train_result)
+trial.set_user_attr("train_result", task_result)
 ```
 
-如果训练被剪枝或发生异常，这一行不会执行。
+如果任务提前抛出异常，这一行不会执行。属性名保留原有 `train_*` 命名。
 
 ### 4.3 驱动搜索
 
@@ -265,8 +257,8 @@ study.optimize(
 当前实现采用串行搜索：
 
 - `n_trials` 是尝试次数上限，不是成功结果数量。
-- `timeout` 不保证立即终止当前训练。
-- `TrialPruned` 由 Optuna 记录为剪枝，并继续后续 trial。
+- `timeout` 不保证立即终止当前任务。
+- 若下游显式抛出 `TrialPruned`，仍由 Optuna 处理；HPO runner 不主动注入剪枝回调。
 - 普通异常直接传播，停止当前搜索，不转换成默认分数。
 
 ## 5. 搜索空间与参数采样
@@ -290,15 +282,15 @@ study.optimize(
 }
 ```
 
-随后由主编排层使用 `OmegaConf.update()` 写入训练配置。
+随后由主编排层使用 `OmegaConf.update()` 写入任务配置。
 
 搜索空间应围绕需要优化的训练参数设计，不应将输出路径、测试开关等框架执行策略作为候选参数。当前实现不自动判断参数路径的业务语义。
 
-## 6. 优化指标与剪枝
+## 6. 优化指标与支持边界
 
 ### 6.1 区分指标来源
 
-`hpo.objective` 指向 `TrainResult` 中的具体标量字段：
+训练搜索的 `hpo.objective` 指向 `TrainResult` 中的具体标量字段：
 
 | 示例路径 | 含义 |
 | --- | --- |
@@ -326,39 +318,23 @@ hpo.direction      = minimize
 
 搜索期间不使用测试指标选择超参数。
 
-### 6.2 可选剪枝
+### 6.2 压缩搜索与 trial 剪枝边界
 
-剪枝示例：
-
-```yaml
-hpo:
-  pruning_monitor: val_loss
-
-  pruner:
-    _target_: optuna.pruners.MedianPruner
-    n_startup_trials: 5
-    n_warmup_steps: 2
-```
-
-启用后，`OptunaPruningCallback`：
-
-1. 跳过 Lightning sanity check。
-2. 在验证结束时读取 `pruning_monitor`。
-3. 以当前 epoch 为 step 调用 `trial.report()`。
-4. 根据 `trial.should_prune()` 决定是否抛出 `TrialPruned`。
-
-剪枝指标应与优化目标具有一致语义。当前实现适用于单进程、每 epoch 一次验证，不提供 DDP 剪枝协调或同一 epoch 多次验证的报告策略。
-
-Optuna trial 状态与 MLflow Run 状态来自不同的生命周期管理，不能直接等同。
-当前 `open_tracking()` 没有为 `TrialPruned` 设置专门的收尾规则：启用 MLflow 时，相应 Run 按 `failed` 收尾，Optuna 则将 trial 记录为 `PRUNED` 并继续搜索。
-因此不能仅根据 MLflow 中的失败状态判定训练程序崩溃，应结合 Optuna trial 状态和异常日志判断。
-这不是额外捕获或吞掉剪枝异常，原始异常仍会传播给 Optuna；tracking 的其他异常状态规则见 [run_train 模块文档](run_train.md) 第 9.2 节。
+- `study_type=compress` 只改变分发。当前 `run_compress` 成功结果只有
+  `status`、`run_dir`、`manifest`，没有可用于优化的评价标量；HPO 也不自动读取资产并评价。
+- `configs/experiment/soh_compression.yaml` 指向尚不存在的
+  `hpo/soh_pikan_compression` 配方，并尝试传递 `hpo.source_checkpoint`；
+  当前 HPO runner 不读取该字段。该清单不是可执行的压缩搜索入口。
+  已接入的固定网格与统一评价见 [模型压缩](../Component_Description/model_compression.md)。
+- `OptunaPruningCallback` 仍可独立使用，但当前 HPO runner 不消费
+  `pruner` 或 `pruning_monitor`，也不向 `run_train` 注入该回调。
+  YAML 中声明旧字段不代表已启用 trial 提前停止；这与 PIKAN 活动边剪枝无关。
 
 ## 7. 返回结果与本地保存
 
 ### 7.1 Optuna 属性与文件保存的区别
 
-`trial.set_user_attr()` 将配置和训练结果交给 Study 的存储后端，**不等同于写入本地 YAML 文件**。
+`trial.set_user_attr()` 将任务配置和结果交给 Study 的存储后端，**不等同于写入本地 YAML 文件**。
 
 当前使用内存 Study，因此尚未导出的属性会随进程结束而丢失。
 
@@ -380,8 +356,8 @@ best_trial.user_attrs["train_result"]
 | 文件 | 内容 |
 | --- | --- |
 | `best_params.yaml` | 最优 trial 的采样参数 |
-| `best_train_config.yaml` | 最优 trial 实际使用的完整训练配置 |
-| `hpo_result.yaml` | 最优参数、配置、训练结果及全部 trial 的轻量摘要 |
+| `best_train_config.yaml` | 最优 trial 实际使用的任务配置，文件名保留原命名 |
+| `hpo_result.yaml` | 最优参数、配置、任务结果及全部 trial 的轻量摘要，字段仍为 `best_train_config`、`best_train_result` 等 |
 
 默认结构：
 
@@ -394,7 +370,7 @@ runs/hpo/<study_name>/<时间戳-标识>/
 
 其他 trial 的完整配置和结果不会全部导出到上述汇总目录。
 
-`best_train_config.yaml` 保留搜索时的 `post_fit_test=false`，不会自动转换成最终训练或测试配置。
+训练搜索的 `best_train_config.yaml` 保留搜索时的执行设置，不会自动转换成最终训练或测试配置。
 
 ### 7.3 单次训练产物
 
@@ -402,6 +378,7 @@ runs/hpo/<study_name>/<时间戳-标识>/
 
 ```text
 runs/<训练实验名>/<运行标识>/
+├── config.yaml
 ├── checkpoints/
 │   ├── best.ckpt
 │   └── last.ckpt
@@ -445,7 +422,7 @@ HPO 应建立在可用的单次训练配置上。
 3. 明确可比较的验证目标及优化方向。
 4. 指定需要搜索的参数路径、类型和范围。
 5. 保留 `execution.post_fit_test=false`。
-6. 根据需要配置剪枝、搜索预算和采样种子。
+6. 根据需要配置搜索预算和采样种子。
 
 普通任务扩展应优先修改配置或替换组件，不复制训练主干。
 
@@ -469,7 +446,6 @@ uv run dlhpo --config-name=hpo/my_task --validate-only
 - 优化目标与对应 `TrainResult` 一致。
 - 搜索期间没有执行 post-fit test。
 - 最优配置、结果 YAML 和实际 checkpoint 可以对应。
-- 启用剪枝时，剪枝后能继续搜索。
 - 启用 MLflow 时，单独验证运行记录及所需产物上传。
 
 确认工程链路后，再使用正式预算搜索。最终训练、重复种子验证和测试集评估应另行组织，不默认由 `run_hpo` 完成。
@@ -477,10 +453,10 @@ uv run dlhpo --config-name=hpo/my_task --validate-only
 ## 9. 当前限制与异常语义
 
 - 当前仅支持单目标、串行 trial，未实现数据库持久化和搜索恢复。
-- 普通训练、配置或文件保存异常直接传播，不把失败记为零分。
-- 全部 trial 剪枝或没有完成的 trial 时，没有可选的最优结果，获取 `study.best_trial` 会报错。
+- 普通任务、配置或文件保存异常直接传播，不把失败记为零分。
+- 没有完成的 trial 时，没有可选的最优结果，获取 `study.best_trial` 会报错。
 - 缺失、为 `null` 或不能转换为标量的目标值不会自动回退到其他指标。
-- 剪枝发生在 `run_train` 正常返回之前，当前摘要中的剪枝 trial `run_dir` 为 `null`，但可能已经产生部分训练文件。
+- 未正常返回 runner 结果的 trial 摘要中 `run_dir` 可为 `null`，即使已产生部分文件。
 - 汇总文件分别原子写入，不构成整体事务；失败退出不保证存在完整 HPO 汇总产物。
 - 现有 CPU 验收不能替代新任务、GPU、DDP 或远程 tracking 的独立验证。
 

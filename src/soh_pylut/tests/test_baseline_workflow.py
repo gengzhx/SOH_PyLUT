@@ -101,7 +101,9 @@ def test_formal_recipes_define_98_search_trials_and_18_final_runs():
         ))["hpo"]
         search_trials += hpo["n_trials"]
         training = to_plain_dict(compose_config(
-            config_dir, config_name=hpo["training_config"], overrides=hpo["overrides"],
+            config_dir,
+            config_name=hpo.get("task_config") or hpo["training_config"],
+            overrides=hpo["overrides"],
         ))
         assert training["run"]["seed"] == 42
         assert training["run"]["seed"] not in seeds

@@ -144,3 +144,55 @@ def build_nested_masks(
             previous[layer] = active
         masks[float(retention)] = canonical
     return masks
+
+def build_pruned_mask(
+    widths: Sequence[int],
+    rankings: Sequence[Sequence[tuple[float, int, int]]],
+    retention_percentage: float,
+) -> tuple[tuple[int, int, int], ...]:
+    """按保留率自动确定各层配额，并从输出层向输入层反推保证信号贯通。"""
+    if retention_percentage <= 0 or retention_percentage > 100:
+        raise ValueError("retention_percentage must be in (0, 100]")
+    if retention_percentage == 100:
+        return all_active_edges(widths)
+
+    ratio = retention_percentage / 100.0
+    selected: list[set[tuple[int, int]]] = [set() for _ in rankings]
+
+    # 从最后一层开始，按该层总边数 * 保留率选取 top-k
+    last = len(rankings) - 1
+    last_quota = max(1, round(widths[last] * widths[last + 1] * ratio))
+    selected[last] = {(dst, src) for _, dst, src in rankings[last][:last_quota]}
+    connected = {src for _, src in selected[last]}
+
+    # 逐层向前反推：仅保留能通向下一层已连接节点的边
+    for layer in range(last - 1, -1, -1):
+        candidates = [(dst, src) for _, dst, src in rankings[layer] if dst in connected]
+        target_quota = round(widths[layer] * widths[layer + 1] * ratio)
+        quota = max(len(connected), min(len(candidates), target_quota))
+
+        chosen: set[tuple[int, int]] = set()
+        # 1. 先保证 connected 中的每个目标节点至少有一条入边
+        covered: set[int] = set()
+        for dst, src in candidates:
+            if dst not in covered:
+                chosen.add((dst, src))
+                covered.add(dst)
+                if len(covered) == len(connected):
+                    break
+
+        # 2. 再按重要性降序补齐该层配额
+        for edge in candidates:
+            if len(chosen) >= quota:
+                break
+            chosen.add(edge)
+
+        selected[layer] = chosen
+        connected = {src for _, src in chosen}
+
+    canonical = tuple(
+        (layer, dst, src)
+        for layer, edges in enumerate(selected)
+        for dst, src in sorted(edges)
+    )
+    return validate_active_edges(widths, canonical)

@@ -30,7 +30,7 @@
 | [data_build.md](Module_Description/data_build.md) | `data_build/` | 数据构建配置、Builder 流程、Adapter 接口与输出格式   |
 | [configuration.md](Module_Description/configuration.md) | `configs/` | 配置职责、组合约定与深度学习任务扩展开发说明 |
 | [run_train.md](Module_Description/run_train.md) | `runners/`、`runtime/`、训练组件与 `tracking/` | 单次训练编排、组件契约、变换流水线、组合损失及新任务开发与验收 |
-| [run_hpo.md](Module_Description/run_hpo.md) | `runners/hpo.py`、`hpo/` | Optuna 单目标串行搜索、配置覆盖、剪枝、结果保存及验收边界 |
+| [run_hpo.md](Module_Description/run_hpo.md) | `runners/hpo.py`、`hpo/` | Optuna 单目标串行搜索、任务分发、配置覆盖、结果保存及搜索边界 |
 | [run_experiment.md](Module_Description/run_experiment.md) | `runners/experiment.py`、`runners/compress.py`、`experiments/results.py` | train/HPO/compress 任务清单、配置覆盖、按 job 续跑、进度显示与异常策略 |
 
 登记到本节的文档应有实际正文，
@@ -47,8 +47,8 @@
 | [soh_models.md](Component_Description/soh_models.md) | `data/datasets.py`、`modeling/{mlp,cnn,transformer,physics}.py`、`modeling/layers/`、`evaluation/evaluator.py` | HUST 六模型、训练接入、样本级回归指标及最佳 checkpoint 评价 |
 | [soh_physics_training.md](Component_Description/soh_physics_training.md) | `tasks/{losses,physics_task,metrics,schedulers}.py`、`modeling/physics.py` | PINN/PIKAN 输入自动微分、pair 损失、双优化器、参考 LR、验证和恢复边界 |
 | [baseline_experiment.md](Component_Description/baseline_experiment.md) | `workflows/baseline/{run,stage}.py`、`configs/workflow/soh_baseline.yaml`、`evaluation/{evaluator,trajectory,knee}.py` | HUST 损失权重搜索、独立 seed 训练及续跑，搜索与训练分别汇总最佳 checkpoint 的回归和拐点指标 |
-| [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`runners/compress.py`、`workflows/compression/run.py` | R32 重要性与嵌套可达剪枝、纯转换与紧凑资产重新采样、整域 Float/B4/B8/B16、资产与成本、数值限制及验证 |
-| [lut_postcalibration.md](Component_Description/lut_postcalibration.md) | `data/{views,postcalibration}.py`、`tasks/postcalibration_task.py`、`runners/postcalibrate.py`、`evaluation/postcalibration.py`、`workflows/postcalibration/` | 剪枝微调迁移、三位宽校准、纯 PDE/物理锚点零标签方法、固定标签预算、精确电池/双池范围与选择矩阵、级联转换、冻结后完整回归与百分比拐点评价 |
+| [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`runners/compress.py`、`workflows/compression/{run,stage}.py`、`configs/workflow/soh_compression.yaml` | 单次无训练转换、活动边可达剪枝、整域 Float/B4/B8/B16、资产格式、网格和阶段级续跑、统一评价 |
+| [lut_postcalibration.md](Component_Description/lut_postcalibration.md) | `data/{views,postcalibration}.py`、`tasks/postcalibration_task.py`、`runners/postcalibrate.py`、`evaluation/postcalibration.py`、`workflows/postcalibration/` | 独立剪枝与量化校准、纯 PDE/物理锚点、固定标签和双池预算、多资产阶段与级联接口限制 |
 
 同一数据流程或紧密关联的组件可以集中说明，
 不要求为每个源码文件建立独立文档。

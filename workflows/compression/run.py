@@ -1,54 +1,72 @@
+"""编排网格化模型压缩与统一性能评估。"""
+
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+import sys
 from typing import Any
 
 import yaml
 
-from soh_pylut.runners.compress import run_compression, validate_compression_config
-from soh_pylut.runners.experiment import run_experiment
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
+from stage import (
+    prepare_compression,
+    run_compression_grid_stage,
+    run_evaluation_stage,
+)
 
-__all__ = ["run_compression", "validate_compression_config", "main"]
 
+def run_compression_workflow(
+    cfg: dict[str, Any],
+    *,
+    context: RepositoryContext | None = None,
+    resume_dir: Path | None = None,
+) -> dict[str, Any]:
+    """依次执行网格压缩与统一评估，输出汇总表格路径。"""
+    repository = context if context is not None else require_repository_root()
+    output, cfg = prepare_compression(cfg, repository, resume_dir)
 
-def _validate_entry(cfg: dict[str, Any], repository: RepositoryContext) -> dict[str, Any]:
-    if "experiment" in cfg:
-        jobs = []
-        for job in cfg["experiment"]["jobs"]:
-            job_cfg = to_plain_dict(compose_config(
-                repository.root / "configs",
-                config_name=job["config_name"],
-                overrides=job.get("overrides", []),
-            ))
-            summary: dict[str, Any] = {"name": job.get("name"), "type": job["type"]}
-            if job["type"] == "compress":
-                summary["compression"] = validate_compression_config(job_cfg, context=repository)
-            jobs.append(summary)
-        return {"experiment": cfg["experiment"]["name"], "jobs": jobs}
-    return validate_compression_config(cfg, context=repository)
+    models = run_compression_grid_stage(cfg["compress"], repository, output)
+    eval_dir = output / "evaluation"
+    rows = run_evaluation_stage(
+        cfg["evaluation"],
+        cfg["compress"]["source_checkpoint"],
+        models,
+        repository,
+        eval_dir,
+    )
+    return {
+        "status": "success",
+        "output_dir": str(output),
+        "model_count": len(rows),
+        "summary_csv": str(eval_dir / "summary.csv"),
+        "summary_yaml": str(eval_dir / "summary.yaml"),
+    }
 
 
 def main() -> None:
-    """组合压缩或实验配置并执行；--validate-only 只校验输入及矩阵，不创建运行目录。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config-name", default="compression/soh_pikan")
-    parser.add_argument("--validate-only", action="store_true")
-    args, overrides = parser.parse_known_args()
+    parser.add_argument("--config-name", default="workflow/soh_compression")
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("overrides", nargs="*")
+    args = parser.parse_args()
+
     repository = require_repository_root()
-    cfg = to_plain_dict(compose_config(
-        repository.root / "configs", config_name=args.config_name, overrides=overrides,
-    ))
-    if args.validate_only:
-        print(yaml.safe_dump(_validate_entry(cfg, repository), sort_keys=False))
-        return
-    if "experiment" in cfg:
-        result = run_experiment(cfg, context=repository)
-        print(result["output_dir"])
-        return
-    result = run_compression(cfg, context=repository)
-    print(result["run_dir"])
+    cfg = {}
+    if args.resume is None:
+        cfg = to_plain_dict(compose_config(
+            repository.root / "configs",
+            config_name=args.config_name,
+            overrides=args.overrides,
+        ))
+
+    result = run_compression_workflow(cfg, context=repository, resume_dir=args.resume)
+    print(yaml.safe_dump(result, sort_keys=False), end="")
 
 
 if __name__ == "__main__":

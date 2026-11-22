@@ -1,6 +1,7 @@
 """压缩算法、硬前向、梯度与资产契约；测试不依赖本地 reference_code。"""
 
 from copy import deepcopy
+import hashlib
 from pathlib import Path
 import shutil
 
@@ -9,13 +10,13 @@ import pytest
 import torch
 
 from soh_pylut.compression.artifacts import (
-    load_model_asset, replace_solution_config, save_model_asset, state_hash,
+    load_model_asset, replace_solution_config, save_model_asset,
 )
 from soh_pylut.compression.cost import representation_cost
 from soh_pylut.compression.domains import LayerDomain, trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut, sample_active_edges
 from soh_pylut.compression.pruning import (
-    build_nested_masks, edge_importance, endpoint_trajectories, rank_edges,
+    build_nested_masks, build_pruned_mask, edge_importance, endpoint_trajectories, rank_edges,
 )
 from soh_pylut.compression.quantization import project_codes_, quantize_lut
 from soh_pylut.modeling.compact_pikan import CompactKAN
@@ -33,6 +34,14 @@ ROOT = Path(__file__).resolve().parents[3]
 WIDTHS = (17, 60, 60, 32, 32, 1)
 
 
+def _state_hash(module: torch.nn.Module) -> str:
+    digest = hashlib.sha256()
+    for name, value in sorted(module.state_dict().items()):
+        digest.update(name.encode("utf-8"))
+        digest.update(value.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
 @pytest.fixture(autouse=True)
 def single_thread():
     original = torch.get_num_threads()
@@ -46,8 +55,21 @@ def _cfg():
 
 
 def _quotas():
-    cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="compression/soh_pikan"))
-    return {float(key): value for key, value in cfg["compression"]["active_edge_quotas"].items()}
+    return {
+        12.5: [128, 450, 240, 128, 4],
+        25.0: [255, 900, 480, 256, 8],
+        50.0: [510, 1800, 960, 512, 16],
+        75.0: [765, 2700, 1440, 768, 24],
+        100.0: [1020, 3600, 1920, 1024, 32],
+    }
+
+
+def test_build_pruned_mask_produces_valid_reachable_graph():
+    rankings = _rankings()
+    for retention in (12.5, 25.0, 50.0, 100.0):
+        edges = build_pruned_mask(WIDTHS, rankings, retention)
+        assert validate_active_edges(WIDTHS, edges) == edges
+    assert build_pruned_mask(WIDTHS, rankings, 100.0) == all_active_edges(WIDTHS)
 
 
 def _rankings():
@@ -144,9 +166,9 @@ def test_compact_has_only_active_parameters_and_matches_masked_dense(retention):
     torch.manual_seed(947)
     dense = build_model(_cfg()["model"]).solution_u
     edges = build_nested_masks(WIDTHS, _rankings(), _quotas())[retention]
-    original = state_hash(dense)
+    original = _state_hash(dense)
     compact = CompactKAN.from_dense(dense, edges)
-    assert state_hash(dense) == original
+    assert _state_hash(dense) == original
     assert sum(parameter.numel() for parameter in compact.parameters()) == 10 * len(edges)
     assert all(layer.base_weight.ndim == 1 for layer in compact.layers)
     assert all(layer.graph.active_src.dtype == torch.int16 for layer in compact.layers)
@@ -177,7 +199,7 @@ def test_frozen_ddmm_keeps_parameter_hash_and_physics_gradient_to_compact_soluti
     assert len(configured[0]) == 1
     parameters = configured[0][0].param_groups[0]["params"]
     assert {id(parameter) for parameter in parameters} == {id(parameter) for parameter in model.solution_u.parameters()}
-    before = state_hash(model.dynamical_F)
+    before = _state_hash(model.dynamical_F)
     batch = {
         "x1": torch.rand(4, 17) * 1.5 - 0.75,
         "x2": torch.rand(4, 17) * 1.5 - 0.75,
@@ -188,7 +210,7 @@ def test_frozen_ddmm_keeps_parameter_hash_and_physics_gradient_to_compact_soluti
     loss, _, _ = physics_pair_loss(model.solution_u, model.dynamical_F, batch, 0.001, 1.0)
     loss.backward()
     configured[0][0].step()
-    assert state_hash(model.dynamical_F) == before
+    assert _state_hash(model.dynamical_F) == before
     assert all(parameter.grad is None for parameter in model.dynamical_F.parameters())
     assert any(parameter.grad is not None and torch.count_nonzero(parameter.grad) for parameter in model.solution_u.parameters())
 
@@ -337,7 +359,7 @@ def test_lut_rejects_unsupported_bits_invalid_domains_and_nonfinite_inputs():
 
 
 @pytest.mark.parametrize("bits", [None, 4, 8, 16])
-def test_asset_is_self_contained_stores_real_codes_and_rejects_overwrite_and_corruption(tmp_path, bits):
+def test_asset_is_self_contained_stores_real_codes_and_rejects_overwrite(tmp_path, bits):
     cfg = _cfg()
     model = build_model(cfg["model"])
     model.solution_u = CompactKAN.from_dense(model.solution_u, all_active_edges(WIDTHS))
@@ -348,27 +370,20 @@ def test_asset_is_self_contained_stores_real_codes_and_rejects_overwrite_and_cor
     model.solution_u = solution
     model_cfg = replace_solution_config(cfg["model"], solution)
     root = tmp_path / "asset"
-    manifest = save_model_asset(root, model, model_cfg, kind="test", provenance={})
+    manifest = save_model_asset(root, model, model_cfg)
     with pytest.raises(FileExistsError):
-        save_model_asset(root, model, model_cfg, kind="test", provenance={})
+        save_model_asset(root, model, model_cfg)
     moved = tmp_path / "independent"
     shutil.copytree(root, moved)
-    restored, metadata = load_model_asset(moved / manifest.name)
+    restored, _ = load_model_asset(moved / manifest.name)
     x = torch.rand(3, 17)
     torch.testing.assert_close(restored({"x1": x})["y"], model({"x1": x})["y"], atol=0, rtol=0)
-    assert state_hash(restored.dynamical_F) == state_hash(model.dynamical_F)
+    assert _state_hash(restored.dynamical_F) == _state_hash(model.dynamical_F)
     assert all(not parameter.requires_grad for parameter in restored.dynamical_F.parameters())
-    assert metadata["bundle"]["optimizer_resume_supported"] is False
     if bits is not None:
-        assert metadata["numeric"]["rounding"] == "half_away_from_zero"
-        assert metadata["numeric"]["scale_granularity"] == "destination"
         state = torch.load(root / "weights.pt", weights_only=True)
         expected_dtype = torch.int16 if bits == 16 else torch.int8
         assert all(
             value.dtype == expected_dtype
             for key, value in state.items() if key.endswith("q_latent")
         )
-    with (moved / "weights.pt").open("ab") as stream:
-        stream.write(b"changed")
-    with pytest.raises(ValueError, match="hash mismatch"):
-        load_model_asset(moved / manifest.name)

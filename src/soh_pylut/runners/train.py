@@ -32,7 +32,7 @@ from soh_pylut.runtime.results import (
     collect_training_result,
     save_training_result,
 )
-
+from soh_pylut.utils.io import write_yaml 
 from soh_pylut.tracking.mlflow import open_tracking
 
 def run_train(
@@ -60,7 +60,8 @@ def run_train(
     """
     # 1. 准备此次运行的路径、目录创建及构造 RunContext
     run = prepare_run(cfg, context) 
-
+    if run.checkpoint_path is None or not (run.path / "config.yaml").exists():
+        write_yaml(run.path / "config.yaml", cfg)
     # 2. 在构建随机组件之前设置 seed。
     seed_everything(
         cfg["run"]["seed"],

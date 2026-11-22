@@ -1,12 +1,12 @@
 hpo:
+  study_type: train          # 可选: train | compress | ...
   study_name: soh_mlp_lr
-  training_config: training/soh_mlp
+  task_config: training/soh_mlp
   n_trials: 20
 
   objective: selection.best_score
   direction: minimize
 
-  # 搜索期间不使用测试集。
   overrides:
     - execution.post_fit_test=false
 

@@ -1,5 +1,6 @@
-"""纯转换压缩闭环；独立剪枝后校准继续通过公共 run_train。"""
+"""单次压缩与网格压缩工作流闭环；独立剪枝后校准继续通过公共 run_train。"""
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import shutil
@@ -7,14 +8,16 @@ import shutil
 import numpy as np
 import pytest
 import torch
+import yaml
 
 from soh_pylut.compression.artifacts import (
-    load_model_asset, replace_solution_config, save_model_asset, state_hash,
+    load_model_asset, replace_solution_config, save_model_asset,
 )
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.layers.active_edges import all_active_edges
+from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.runners.components import build_model
-from soh_pylut.runners.experiment import run_experiment
+from soh_pylut.runners.compress import run_compress
 from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
@@ -25,6 +28,14 @@ ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("compression_workflow", ROOT / "workflows/compression/run.py")
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+
+
+def _state_hash(module: torch.nn.Module) -> str:
+    digest = hashlib.sha256()
+    for name, value in sorted(module.state_dict().items()):
+        digest.update(name.encode("utf-8"))
+        digest.update(value.detach().cpu().contiguous().numpy().tobytes())
+    return digest.hexdigest()
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +74,7 @@ def repository(tmp_path):
     model = build_model(cfg["model"])
     checkpoint = tmp_path / "runs/source/checkpoints/best.ckpt"
     checkpoint.parent.mkdir(parents=True)
+    write_yaml(checkpoint.parent.parent / "config.yaml", cfg)
     torch.save({"state_dict": {
         f"model.{key}": value for key, value in model.state_dict().items()
     }}, checkpoint)
@@ -71,15 +83,15 @@ def repository(tmp_path):
 
 def _config(repository):
     context, checkpoint, _ = repository
-    cfg = to_plain_dict(compose_config(context.root / "configs", config_name="compression/soh_pikan"))
+    cfg = to_plain_dict(compose_config(context.root / "configs", config_name="compress"))
     cfg["source"]["checkpoint"] = str(checkpoint.relative_to(context.root))
-    cfg["compression"]["retention_percentages"] = [25.0, 100.0]
-    cfg["compression"]["resolutions"] = [2, 16]
-    cfg["evaluation"]["oracle_samples"] = 3
+    cfg["compression"]["retention_percentage"] = 25.0
+    cfg["compression"]["resolution"] = 2
+    cfg["compression"]["quantization_bit"] = 4
     return cfg
 
 
-def test_zero_fit_workflow_reads_no_test_arrays_and_preserves_source(repository, monkeypatch):
+def test_single_compress_reads_only_train_and_preserves_source(repository, monkeypatch):
     context, checkpoint, source = repository
     cfg = _config(repository)
     before = file_hashe(checkpoint)
@@ -91,33 +103,21 @@ def test_zero_fit_workflow_reads_no_test_arrays_and_preserves_source(repository,
         return original_load(path, *args, **kwargs)
 
     monkeypatch.setattr(np, "load", tracked_load)
-    result = MODULE.run_compression(cfg, context=context)
+    result = run_compress(cfg, context=context)
     assert result["status"] == "success"
-    assert len(result["members"]) == 19  # dense + 2 compact + 2M * 2R * 4 representations
-    assert result["counts"] == {
-        "dense": 1, "pruned_prefinetune": 2, "float_lut": 4, "quantized_lut": 12,
-    }
-    assert all(Path(path).name in ("train.npz", "val.npz") for path in loaded_paths)
+    assert [Path(path).name for path in loaded_paths] == ["train.npz"]
     assert file_hashe(checkpoint) == before
     output = Path(result["run_dir"])
-    assert (output / "summary.csv").is_file()
+    assert (output / "config.yaml").is_file()
     assert read_yaml(output / "compression_result.yaml")["status"] == "success"
-    assert read_yaml(output / "parents/M25/domains.yaml")["source"] == "train_x_current_only"
-    for member in result["members"]:
-        model, _ = load_model_asset(member["manifest"])
-        assert state_hash(model.dynamical_F) == state_hash(source.dynamical_F)
-        assert member["metrics"]["count"] == 6
-    second = MODULE.run_compression(cfg, context=context)
+    model, _ = load_model_asset(result["manifest"])
+    assert isinstance(model.solution_u, LUTKAN)
+    assert model.solution_u.resolution == 2
+    assert model.solution_u.bitwidth == 4
+    assert _state_hash(model.dynamical_F) == _state_hash(source.dynamical_F)
+
+    second = run_compress(cfg, context=context)
     assert second["run_dir"] != result["run_dir"]
-    assert (output / "frozen_models.yaml").is_file()
-
-
-def test_compression_rejects_removed_training_option(repository):
-    context, _, _ = repository
-    cfg = _config(repository)
-    cfg["finetune"] = {"enabled": True}
-    with pytest.raises(ValueError, match="Postcalibration"):
-        MODULE.run_compression(cfg, context=context)
 
 
 def test_missing_checkpoint_propagates_instead_of_using_random_model(repository):
@@ -125,7 +125,7 @@ def test_missing_checkpoint_propagates_instead_of_using_random_model(repository)
     cfg = _config(repository)
     cfg["source"]["checkpoint"] = "runs/missing/checkpoints/best.ckpt"
     with pytest.raises(FileNotFoundError):
-        MODULE.run_compression(cfg, context=context)
+        run_compress(cfg, context=context)
 
 
 def test_compression_rejects_resume_before_overwriting_any_source_files(repository):
@@ -134,9 +134,8 @@ def test_compression_rejects_resume_before_overwriting_any_source_files(reposito
     cfg["run"]["ckpt_path"] = cfg["source"]["checkpoint"]
     before = file_hashe(checkpoint)
     with pytest.raises(ValueError, match="new run"):
-        MODULE.run_compression(cfg, context=context)
+        run_compress(cfg, context=context)
     assert file_hashe(checkpoint) == before
-    assert not (checkpoint.parent.parent / "config.yaml").exists()
 
 
 def test_pruned_finetuning_runs_standalone_via_dltrain(repository):
@@ -149,7 +148,7 @@ def test_pruned_finetuning_runs_standalone_via_dltrain(repository):
     source.solution_u = compact
     source.dynamical_F.requires_grad_(False)
     asset_cfg = replace_solution_config(pikan_cfg["model"], compact)
-    manifest = save_model_asset(context.root / "runs/standalone_asset", source, asset_cfg, kind="pruned_prefinetune")
+    manifest = save_model_asset(context.root / "runs/standalone_asset", source, asset_cfg)
     training_cfg = to_plain_dict(compose_config(
         context.root / "configs",
         config_name="training/soh_pruned_pikan",
@@ -170,19 +169,40 @@ def test_pruned_finetuning_runs_standalone_via_dltrain(repository):
     assert Path(result["best_checkpoint"]).is_file()
 
 
-def test_compression_runs_as_experiment_job_via_dlrun(repository):
+def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypatch):
     context, checkpoint, _ = repository
-    exp_cfg = to_plain_dict(compose_config(context.root / "configs", config_name="experiment/soh_compression"))
-    exp_cfg["experiment"]["jobs"][0]["overrides"] = [
-        f"source.checkpoint={checkpoint.relative_to(context.root)}",
-        "compression.retention_percentages=[25.0]",
-        "compression.resolutions=[2]",
-        "compression.quantization_bits=[4]",
-        "evaluation.oracle_samples=2",
-    ]
-    result = run_experiment(exp_cfg, context=context)
+    wf_cfg = to_plain_dict(compose_config(
+        context.root / "configs",
+        config_name="workflow/soh_compression",
+        overrides=[
+            f"compress.source_checkpoint={checkpoint.relative_to(context.root)}",
+            "compress.grid.retention=[25.0]",
+            "compress.grid.resolution=[2]",
+            "compress.grid.bitwidth=[null,4]",
+            "evaluation.oracle_samples=2",
+            "evaluation.max_pairs=6",
+        ],
+    ))
+    loaded_paths = []
+    original_load = np.load
+
+    def tracked_load(path, *args, **kwargs):
+        loaded_paths.append(str(path))
+        return original_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(np, "load", tracked_load)
+    result = MODULE.run_compression_workflow(wf_cfg, context=context)
     assert result["status"] == "success"
-    job = result["jobs"][0]
-    assert job["type"] == "compress"
-    assert job["status"] == "success"
-    assert job["result"]["member_count"] == 4
+    assert result["model_count"] == 2
+    assert all(Path(path).name in ("train.npz", "val.npz") for path in loaded_paths)
+    summary_csv = Path(result["summary_csv"])
+    summary_yaml = Path(result["summary_yaml"])
+    assert summary_csv.is_file()
+    assert summary_yaml.is_file()
+    rows = yaml.safe_load(summary_yaml.read_text(encoding="utf-8"))
+    assert [row["tag"] for row in rows] == ["M25_R2_Bfloat", "M25_R2_B4"]
+    assert all(row["count"] == 6.0 for row in rows)
+
+    resumed = MODULE.run_compression_workflow({}, context=context, resume_dir=Path(result["output_dir"]))
+    assert resumed["status"] == "success"
+    assert resumed["model_count"] == 2

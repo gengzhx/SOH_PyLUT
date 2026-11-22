@@ -4,8 +4,9 @@ defaults:
   - _self_
 
 hpo:
+  study_type: train
   study_name: soh_mlp_search
-  training_config: training/soh_mlp
+  task_config: training/soh_mlp
   n_trials: 20
 
   search_space:

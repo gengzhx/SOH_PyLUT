@@ -3,7 +3,8 @@
 ## 1. 职责与支持边界
 
 本组件把已训练的 PIKAN 解网络转换为活动边紧凑模型、Float LUT 及 B4/B8/B16
-量化 LUT。算法、采样、编码与推理语义按 PhyLUT-SOH R32 实际执行链独立实现；
+量化 LUT。重要性统计、采样、编码与推理沿用 PhyLUT-SOH R32 的相关语义；
+当前剪枝入口已改为按单次保留率构造可达图，不再复现 R32 的固定配额嵌套面板。
 `lut-kan` 仅作为边提取、采样、量化、插值小函数的组织参考。
 来源版本、关键文件摘要及许可边界见 [参考索引](../../reference_code/INDEX.md)。
 
@@ -11,16 +12,17 @@
 不导入参考包、不复制其训练引擎，也不把历史数字当作本项目验收阈值。
 本项目继续使用已有电池级划分；算法复现不意味着数据协议与历史指标复现。
 
-支持零训练转换、从紧凑资产重新采样、冻结后单角色可选评价、自包含资产保存/重载。
-剪枝微调与 LUT 校准统一迁移至 [后校准阶段](lut_postcalibration.md)，Compression
-不再调用训练，旧 `finetune` 配置显式报错。不包括 MCU 部署、nibble 打包、
+`run_compress` 每次执行一个无训练转换并保存一个自包含资产；
+`workflows/compression/` 展开 M/R/B 网格，并在全部资产生成后统一评价。
+剪枝微调与 LUT 校准不由 Compression 调度，后校准的当前接入限制见
+[后校准阶段](lut_postcalibration.md)。本阶段不包括 MCU 部署、nibble 打包、
 硬件耗时/Flash/RAM 声明、多源实验矩阵或自动选取最佳 M/R/B。
 
 ## 2. 文件与调用关系
 
 | 路径                                                    | 职责                                                   |
 | ------------------------------------------------------- | ------------------------------------------------------ |
-| `src/soh_pylut/compression/pruning.py`                | 双端点去重、电池等权重要性、排序、精确配额与嵌套可达图 |
+| `src/soh_pylut/compression/pruning.py`                | 双端点去重、电池等权重要性、排序与按保留率构造可达图 |
 | `src/soh_pylut/modeling/layers/active_edges.py`       | 图合法性、int16 源/目标与 int32 offsets、分段归约      |
 | `src/soh_pylut/modeling/compact_pikan.py`             | 仅保存活动边参数的完整 B-spline KAN                    |
 | `src/soh_pylut/compression/domains.py`                | 当前训练端点的连续紧凑网络逐层域追踪                   |
@@ -29,38 +31,53 @@
 | `src/soh_pylut/modeling/layers/{lut,quantization}.py` | 坐标映射、读取、舍入、STE、Q15 与整数 oracle 原语      |
 | `src/soh_pylut/modeling/lut_pikan.py`                 | Float/量化活动边网络、硬前向和逐层统计                 |
 | `src/soh_pylut/modeling/loading.py`                   | 显式完整权重与压缩资产模型加载，与恢复原训练分离       |
-| `src/soh_pylut/compression/{artifacts,cost}.py`       | 资产配置/权重/摘要与张量成本口径                       |
+| `src/soh_pylut/compression/{artifacts,cost}.py`       | 资产构造配置与权重读写、张量成本口径                   |
 | `src/soh_pylut/evaluation/compression.py`             | 复用 SOHRegressionMetric 的样本指标及数值诊断          |
-| `src/soh_pylut/runners/compress.py`                   | 纯转换主执行器：剪枝/采样/量化、冻结、可选评价 |
-| `workflows/compression/run.py`                        | 薄入口：委托包内 `run_compress` / `run_experiment`     |
-| `configs/compress.yaml`                               | 压缩操作公共默认配置                                   |
-| `configs/compression/soh_pikan.yaml`                  | 继承 `/compress` 的 SOH PIKAN 压缩方案与矩阵、限额     |
-| `configs/experiment/soh_compression.yaml`             | 将压缩作为 `type: compress` job 接入 `dlrun` 的实验清单 |
+| `src/soh_pylut/runners/compress.py`                   | 读取训练快照，执行一次剪枝/采样/量化，保存最终资产；不评价 |
+| `workflows/compression/run.py`                        | CLI/Python 入口，串联网格转换与统一评价 |
+| `workflows/compression/stage.py`                      | 快照与阶段级续跑、网格展开、资产索引、评价表格 |
+| `configs/compress.yaml`、`configs/compression/soh_pikan.yaml` | 一次转换的默认配置及具名配方 |
+| `configs/workflow/soh_compression.yaml`              | 阶段配置：源 checkpoint、M/R/B 网格、设备及评价角色 |
+| `configs/experiment/soh_compression.yaml`             | 另行声明的压缩 HPO job；目标配方尚缺，不是 workflow 的依赖 |
 | `configs/model/soh_asset.yaml`                        | 通过 `manifest_path` 直接重建自包含压缩资产的模型配置  |
 | `configs/training/soh_pruned_pikan.yaml`              | 已迁往后校准阶段，仍支持 `dltrain` 独立启动 |
 
 ```text
-明确的本项目 Lightning checkpoint + 模型重建配置 + 固定数据版本
-    → Train 双端点重要性 → nested/reachable 图 → 未校准紧凑资产
-    → Train x1 域追踪 → Float LUT → B4/B8/B16
-    → 冻结全部 manifest/weights → 打开指定评价角色 → CSV/YAML
+训练 checkpoint + 该训练目录的 config.yaml
+    → workflow 展开 M × R × B → 每个组合独立调用 run_compress
+    → Train 重要性 / 域采集 → 按配置剪枝、采样、量化 → 每组仅保存最终资产
+    → compressed_models.yaml → 从盘加载全部资产并统一评价 → summary.csv / summary.yaml
 ```
 
 普通模型和物理模型的公共契约见 [六模型](soh_models.md) 与
-[物理训练](soh_physics_training.md)。本组件没有修改公共 runner 的执行职责。
+[物理训练](soh_physics_training.md)。
 
-`compression.stage=prune` 仅创建剪枝父资产，`all` 执行完整零训练转换。
-输入 `source.manifest_path` 与 `source.dataset_root` 并设置 `stage=lut` 时，
-从明确的紧凑父资产重新采样，不重新剪枝。保持参考算法顺序的恢复链为：
-剪枝转换 → 后校准微调 → 新父资产采样/量化 → LUT 后校准。
+`run_compress(cfg, *, context=None)` 接收已解析的单次操作配置：
+
+| 字段 | 当前语义 |
+| --- | --- |
+| `source.checkpoint` | 显式指向训练 checkpoint，不是续训入口 |
+| `compression.retention_percentage`（M） | 非空且小于 100 时按保留率将稠密解网络剪成 `CompactKAN`；`null` 或 100 不剪枝 |
+| `compression.resolution`（R） | 非空时采样 Float LUT；`null` 跳过 |
+| `compression.quantization_bit`（B） | 非空时把 Float LUT 量化为 B4/B8/B16；要求 R 非空，`null` 不量化 |
+| `compression.device`、`chunk_size`、`domain` | 转换设备、统计分块大小及域留白参数 |
+| `limits.train_pairs` | 限制重要性和域统计使用的 Train pair 前缀；`null` 为完整 split |
+
+对于稠密 PIKAN，M=100 或 `null` 且 R 非空时，不计算边重要性、不删除边，
+而是将稠密解网络转换为保留全部边的 `CompactKAN`，再追踪输入域并采样 LUT。
+因此 M100 可作为「不剪枝、只做 LUT 转换」的对照；保留全部边不代表查表或量化后的预测与原模型完全一致。
+若 R 和 B 均为 `null`，M<100 只导出剪枝模型，M=100 或 `null` 则保留稠密解网络。
+旧 `compression.stage`、`source.manifest_path` 和从紧凑资产重采样的入口不再受支持；
+`configs/compress.yaml`
+残留的 `evaluation.*` 和 `limits.evaluation_pairs` 不由 `run_compress` 消费。
 
 ## 3. 输入、重要性与紧凑图
 
-输入 checkpoint 使用本项目 Lightning 的 `state_dict` 和显式 `model.` 前缀；
-必须给出能重建该结构的训练配置，不推断模型或自动搜索最新文件。
-权重严格加载，不恢复源 optimizer。
-checkpoint 没有保存原训练配置时，重建配置仅证明结构匹配，不能证明原 seed、
-损失系数或数据版本。本组件将该限制写入 provenance。
+输入约定为 `<原训练目录>/checkpoints/<文件>.ckpt`，且同一训练目录必须有
+`config.yaml`。runner 用其中的 `model` 重建模型，用 `data.dataset_root` 定位固定数据版本，
+从 Lightning `state_dict` 的 `model.` 前缀严格加载权重，不恢复源 optimizer。
+训练快照由 [`run_train`](../Module_Description/run_train.md) 写入；没有该快照的旧运行
+不会回退到当前训练配方或自动搜索最新 checkpoint。
 
 重要性只读取训练角色的 `x1/x2[P,17] float32` 与
 `battery_index[P] int64`。身份仅在指定数据版本和 split 内有效。
@@ -68,10 +85,11 @@ checkpoint 没有保存原训练配置时，重建配置仅证明结构匹配，
 base+spline 边值绝对均值，再对电池等权平均。不按 pair 数量给长电池额外权重，
 不使用标签、验证或测试输入拟合重要性。
 
-逐层排名按分数降序、目标/源升序。配额阶梯由配置拥有；
-即使本次只导出 M25，也先用完整阶梯构造嵌套关系，不能把独立 top-k 当作同一图。
-输出层先保留重要边，前一层连接选定输出源节点的所有入边；
-更早层按参考顺序补齐节点覆盖后按排名填满配额。
+逐层排名按分数降序、目标/源升序。`build_pruned_mask` 从输出层按保留率选取排名靠前的边，
+再逐层向输入回溯，只考虑能通向已连接节点的边。每个已连接目标至少保留一条入边，
+剩余配额按重要性填充；目标配额由层总边数乘保留率后舍入，并受覆盖下限和候选边数约束。
+不同 M 分别构图，不保证互相嵌套或达到固定的 R32 逐层配额。
+原 `build_nested_masks` 仍在包内并有测试，但不由当前 runner 调用。
 
 规范边为 `(layer,destination,source)`。每条活动边都必须位于输入至输出的路径上。
 紧凑层参数是 base `[A]`、spline `[A,8]`、scaler `[A]`；被剪边不进入参数或执行图。
@@ -83,8 +101,9 @@ base+spline 边值绝对均值，再对电池等权平均。不按 pair 数量�
 
 ### 域和 Float LUT
 
-`trace_domains` 接收当前训练端点 `x1`，追踪连续紧凑父模型每层输入，
-不是追踪递归 LUT 输出。原始极值和扩展边界均保存为 `[I] float32`：
+`trace_domains` 接收当前训练端点 `x1`，追踪连续紧凑网络每层输入，
+不是追踪递归 LUT 输出。原始极值和扩展边界为 `[I] float32`，
+最终 LUT 构造配置保存扩展后的边界：
 
 $$
 m_i=\max\left(0.02(h_{i,\max}-h_{i,\min}),10^{-4}\right)
@@ -95,8 +114,8 @@ $$
 $$
 
 留白参数以配置为准。当前端点行为刻意对齐 R32 实际入口；
-不静默改为其全局契约中声明的双端点。每个父模型有独立域，
-同一父模型的 R/位宽成员复用该域。
+不静默改为其全局契约中声明的双端点。workflow 的每个组合独立调用转换，
+不会跨 R/B 缓存重要性、紧凑图或输入域。
 
 Float 表为 `[A,R] float32`，每个源域含左右端点等距采样 R 次，
 采样完整 base+spline 函数。R 是总采样点数，不是分段数或区间数。
@@ -136,44 +155,60 @@ B4/B8 实际容器是 int8，B16 是 int16，B4 不宣称具有 nibble 存储节
 独立 oracle 用 int64 中间量和 int32 范围核对，输入寻址及最终 scale 仍涉及浮点，
 不是端到端全整数网络。
 
-## 5. 阶段边界、评价与资产
+## 5. 运行产物与续跑
 
-零训练剪枝输出仍标记为 `pruned_prefinetune`，不是 R32 已微调父模型。
-原微调能力、独立 `dltrain` 配方、冻结 DDMM、M100 跳过和 epoch-1 学习率
-均归后校准阶段维护；不再由压缩 runner 注入或调度。
+### 单次转换
 
-评价默认 Val；`evaluation.enabled=false` 可完全关闭，供级联恢复在训练前纯转换。
-全部转换资产冻结后，才读取指定评价角色。
-回归沿用 x1/y1 的比例单位及样本级聚合，另报相对父资产的预测差异、
-逐层 clamp 次数/比例/最大距离、编码饱和与溢出，以及有限样本上的整数 oracle 差异。
-饱和计数是各 batch 前向的表项事件累计，不是唯一表项数。
-不根据这些结果自动选择 M/R/B 或重新构建候选。
-
-零训练转换使用 `read_soh_split`，不打开未指定角色。后校准的训练数据权限
-由专用 DataModule 管理，不再通过会一次加载三个角色的 TemplateDataModule 微调。
-
-每次运行建立新的 `runs/compression/<name>/<id>/`：
+转换不读取标签或 Val/Test，不评价，也不修改源训练现场。
+配置使用 `source.checkpoint` 指定上游权重，`run.ckpt_path` 必须为 `null`。
+默认创建新的 `runs/compression/<name>/<id>/`：
 
 ```text
-config.yaml / source_config.yaml / provenance.yaml
-importance.npz
-parents/M*/mask.yaml / domains.yaml
-assets/<member>/manifest.yaml / weights.pt
-frozen_models.yaml
-evaluation/<member>.yaml
-summary.csv / compression_result.yaml
+config.yaml
+asset/manifest.yaml
+asset/weights.pt
+compression_result.yaml
 ```
 
-资产 manifest 包含构造配置、图、域、位宽、父来源、数据/代码摘要和权重 SHA-256。
-`load_model_asset` 严格核对摘要后重建，不读取上游 checkpoint；
-目录可复制后独立使用，不覆盖已有资产。
-研究 bundle 保存完整 DDMM，压缩资产的重建配置也保留冻结 DDMM 的语义。
-manifest 的 numeric 字段声明布局、舍入、scale 粒度、Q15 和容器；
-加载时拒绝与当前实现不符的数值契约，不把这些声明当作可任意更改的算法配置。
-量化 weights 中的 q_latent 键实际保存 int8/int16 hard codes，加载时转换为运行时
-float32 参数；不保留小数 latent 或 optimizer，不宣称支持原优化轨迹续训。
-真正恢复后校准训练应使用该次 `run_train` 的标准 Lightning checkpoint。
-整个压缩 workflow 不支持 `run.ckpt_path` 恢复，始终新建现场，避免覆盖原训练记录。
+成功结果包含 `status`、`run_dir` 与 `manifest`。进入转换主体后发生异常时，
+runner 尝试写入失败或中断结果，原异常继续传播；源 checkpoint 或快照读取失败可能没有运行目录。
+manifest 只有 `model` 构造配置和同目录的 `weights` 文件名；图、域和位宽由构造配置承载，
+不再写权重 SHA-256、数值契约、成本或来源摘要。当前 loader 按新格式严格加载模型权重，
+不校验摘要，也不兼容旧的结构化 `weights` 字段。资产目录可整体移动加载，不依赖源 checkpoint。
+权重包含完整 DDMM；紧凑/LUT 资产配置重建时冻结 DDMM。量化权重的 `q_latent` 键
+实际保存 int8/int16 hard codes，加载到 float32 参数，不保留小数 latent 或 optimizer。
+
+### 网格与统一评价
+
+`run_compression_workflow(cfg, *, context=None, resume_dir=None)` 读取
+`workflow/soh_compression` 结构。`compress.task_config` 指向单次操作配置，
+`compress.source_checkpoint`、`compress.device` 和 `compress.grid.{retention,resolution,bitwidth}`
+由阶段映射到每次转换。`null` 位宽表示 Float，标签形如 `M25_R2_Bfloat` 或 `M25_R2_B4`。
+转换分块与 `limits.train_pairs` 仍归单次配方；需要调整时用 `compress.task_config` 选择具名配方，
+不能把单次配方的覆盖项直接传给 workflow。
+
+```text
+runs/workflows/compression/<workflow.name>/<id>/
+├── config.yaml
+├── compression_runs/<tag>/<id>/   # 每个组合的单次转换目录
+├── compressed_models.yaml        # 全部组合完成后写入 models 列表
+└── evaluation/
+    ├── summary.csv
+    └── summary.yaml
+```
+
+转换完毕后，评价从源训练配置定位数据版本，仅读取 `evaluation.split`（默认 `val`）
+的 x1/y1。`evaluation.device`、`batch_size` 和 `oracle_samples` 控制评价执行，
+`max_pairs` 限制该 split 的 pair 前缀。每行记录标签、split、M/R/B、manifest、
+MAE/MAPE/MSE/RMSE/count，以及可用的活动边数和部署张量字节数；SOH 和 MAPE 使用比例单位。
+底层 `evaluate_solution` 仍可计算逐层 clamp、饱和、溢出和整数 oracle 诊断，
+但 workflow 不保存这些诊断或逐样本预测，也不做父资产比较和自动选模。
+返回值包含 `status`、`output_dir`、`model_count`、`summary_csv` 和 `summary_yaml`。
+
+`--resume` 重读原目录的 `config.yaml`，不应用新配置或覆盖。存在
+`compressed_models.yaml` 时直接复用索引并重做评价；索引不存在时从头执行整个网格，
+不扫描部分资产，不做逐组合续跑。续跑评价仍需原训练快照、数据版本和索引中的资产路径可用。
+工作流不自动归档到 `record/`。
 
 成本区分逻辑位宽、实际编码容器、运行时 float32 latent、域/scale、图索引、
 完整 bundle 和序列化文件大小。`deployment_tensor_bytes` 只计解网络推理张量，
@@ -181,60 +216,61 @@ float32 参数；不保留小数 latent 或 optimizer，不宣称支持原优化
 
 ## 6. 最小用法
 
-从仓库根目录执行，显式指定用户提供的测试权重：
-
-```bash
-uv run --frozen python workflows/compression/run.py --validate-only \
-  source.checkpoint=runs/soh_pikan/20261117T093040296471Z-8e445cca/checkpoints/best.ckpt
-```
-
-小规模 CPU 工程验证仍使用正式组件，通过覆盖缩减统计/评价输入和表示矩阵：
+从仓库根目录执行，将示例 checkpoint 替换为已有训练运行的路径。只测试 M100 在 R2 下的四种表示：
 
 ```bash
 uv run --frozen python workflows/compression/run.py \
-  source.checkpoint=runs/soh_pikan/20261117T093040296471Z-8e445cca/checkpoints/best.ckpt \
-  'compression.retention_percentages=[25.0]' 'compression.resolutions=[16]' \
-  limits.train_pairs=1024 limits.evaluation_pairs=128
+  compress.source_checkpoint=runs/soh_pikan/TRAIN_RUN/checkpoints/best.ckpt \
+  'compress.grid.retention=[100.0]' 'compress.grid.resolution=[2]' \
+  'compress.grid.bitwidth=[null,4,8,16]' evaluation.max_pairs=128
 ```
 
-也可通过 `dlrun --config-name=experiment/soh_compression` 作为标准实验 job 调度压缩，或通过 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...` 单独启动剪枝微调。
-当前压缩脚本直接接收压缩或实验配置，不解析 `workflow/soh_compression` 中的 `compress` 阶段引用。
-剪枝微调现由后校准阶段负责，例如独立缩减训练：
+入口支持 `--config-name`、`--resume` 和 Hydra 覆盖，不提供 `--validate-only`。
+需要用原快照续跑时，执行 `uv run --frozen python workflows/compression/run.py --resume <output_dir>`。
+只做单次转换，可直接调用 `run_compress` 或定义 `type: compress` 实验 job。
+当前仓库的 `experiment/soh_compression` 已改指向压缩 HPO，不是该用法的可执行示例，
+见 [HPO 支持边界](../Module_Description/run_hpo.md#62-压缩搜索与-trial-剪枝边界)。
+独立剪枝微调仍可使用 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...`，
+输入应是仅剪枝的紧凑资产，不是 Float/量化 LUT。
 
-```text
-uv run --frozen dltrain --config-name=training/soh_pruned_pikan \
-  model.manifest_path=runs/ASSET/manifest.yaml runtime=cpu trainer.max_epochs=2
-```
-
-`limits.train_pairs` 仅限制重要性和域采集，不控制后校准的训练批数。
-正式恢复结论必须使用完整转换统计范围及明确的后校准预算，不能混合缩减统计产物。
-
-库内基本调用：
+Python 单次转换和加载：
 
 ```python
 from soh_pylut.compression.artifacts import load_model_asset
+from soh_pylut.runners.compress import run_compress
+from soh_pylut.utils.config import compose_config, to_plain_dict
 
-model, manifest = load_model_asset("明确资产目录/manifest.yaml", device="cpu")
-prediction = model({"x1": features})["y"]
+cfg = to_plain_dict(compose_config("configs", config_name="compression/soh_pikan", overrides=[
+    "source.checkpoint=runs/soh_pikan/TRAIN_RUN/checkpoints/best.ckpt",
+    "compression.retention_percentage=25",
+    "limits.train_pairs=1024",
+]))
+result = run_compress(cfg)
+model, manifest = load_model_asset(result["manifest"], device="cpu")
 ```
 
 ## 7. 已执行验证与限制
 
-自动测试为 `test_compression.py`、`test_compression_workflow.py`，覆盖：
+压缩组件和工作流单独运行通过 32 项 CPU 测试：
 
-- 电池等权及字节去重、重要性 tie-break、五档精确配额、嵌套与可达性。
+```bash
+uv run --frozen pytest -q src/soh_pylut/tests/test_compression.py src/soh_pylut/tests/test_compression_workflow.py
+```
+
+覆盖：
+
+- 电池等权、字节去重、重要性 tie-break、当前剪枝的可达性及独立的旧嵌套图算法。
 - 稠密 masked oracle 与紧凑模型的预测、一二阶输入导数和实际活动参数数量。
 - 域留白、常量通道、Float 闭区间节点重建、边界与梯度语义。
 - B4/B8/B16 编码、共享 scale、舍入、STE、投影保留 Adam moments、B16 反例。
-- hard-code 资产独立加载、冻结 DDMM、完整性核对与拒绝覆盖。
-- fixture 上零训练转换不读 Test 数组、拒绝旧训练配置及独立 `dltrain` 后校准入口；
-  真实单优化器微调、M100 跳过及 epoch 边界恢复的验证已迁至 `test_postcalibration.py`。
+- hard-code 资产独立加载、DDMM 权重保持、拒绝覆盖。
+- 单次转换仅打开 Train，缺失 checkpoint 报错，拒绝使用 `run.ckpt_path`，独立剪枝微调仍走 `run_train`。
+- M25/R2/Float 与 B4 网格、仅读 Train/Val、汇总表和按阶段续跑。
 
-另外已对用户指定权重完成 CPU 缩减闭环、单 GPU 完整训练统计与完整验证角色评价，
-并完成两轮、每轮两个训练/验证 batch 的单 GPU 冻结 DDMM 微调与再次转换；
-以及与本地参考源码的只读对照：覆盖 61 块训练电池的 488 个 pair 上排名与五档 mask
-一致；M25/M100、R2/R16/R128 的 Float/B4/B8/B16 域、表、scale、codes、
-所测预测和输入梯度均一致。该对照在同一当前环境下进行，不承诺跨后端逐 bit 一致。
-
-完整三 seed/五保留率/七分辨率矩阵、正式微调收敛、Test 性能和 MCU 部署未验证。
-未微调剪枝精度下降如实保留；工程闭环通过不能代替精度恢复结论。
+另用 CPU fixture 跑完默认 140 个组合的转换与统一评价。其中 M100 的 28 个组合
+（7 个分辨率 × Float/B4/B8/B16）逐个重载核验，均保留该模型的全部 7596 条边，
+Val 的 MAE/MAPE/MSE/RMSE 均为有限值。另经 CLI 验证 M100/R2 的四种表示均能写出 Val 汇总。
+旧版 R32 固定配额对照及 GPU 结果不用于证明现行剪枝策略或工作流已验收。
+正式数据上的精度、Test 性能和 MCU 部署未验证；CPU fixture 不能代替正式结果。
+Baseline 与 Compression 的入口均通过 `from stage import ...` 加载同名模块，
+在同一 Python 进程收集两个 workflow 的测试会发生模块名冲突；上述通过结果来自独立进程。

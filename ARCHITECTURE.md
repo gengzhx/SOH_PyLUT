@@ -20,7 +20,7 @@
 ## 2. 架构目标
 
 - 新增深度学习任务主要通过配置和可替换组件完成。
-- 单次训练、HPO 和实验任务编排共享唯一的 `run_train` 主干。
+- 单次训练、训练 HPO trial 和实验训练任务共享唯一的 `run_train` 主干。
 - 数据、模型、任务、运行基础设施和实验编排保持职责分离。
 - 领域差异留在组件中，公共执行流程不理解具体任务的数据与算法。
 - 可替换组件层（`data_build/`、`data/`、`modeling/`、`tasks/`）直接承载具体项目的业务实现，子目录仅按功能分层按需划分（如 `adapters/`、`layers/`），不按项目名在各层重复嵌套；模板示例代码（如 `synthetic`）仅作初始脚手架，派生项目接入真实业务后应直接替换或移除。
@@ -43,18 +43,19 @@
 CLI / Python 调用
     ├── 数据构建配置 → 数据构建流水线
     ├── 单次训练配置 → run_train
-    ├── HPO 配置 → run_hpo → trial 配置 → run_train
-    ├── 压缩配置 → run_compress（无训练转换）
+    ├── HPO 配置 → run_hpo → trial 配置 → run_train / run_compress
+    ├── 压缩配置 → run_compress（单次无训练转换）
     ├── 后校准 workflow → run_postcalibration → run_train / 可选纯压缩转换 / 冻结评价
     └── 实验配置 → run_experiment
                       ├── train job    → run_train
-                      ├── hpo job      → run_hpo → run_train
+                       ├── hpo job      → run_hpo
                       └── compress job → run_compress
 
 run_train → DataModule / Model / Task → Trainer → 本地结果 / Tracking
 ```
 
-HPO 负责生成 trial 训练配置，实验编排负责组合各 job 的训练或 HPO 配置并消费对应结果；两者均不复制训练实现。
+HPO 负责生成 trial 操作配置，实验编排负责组合各 job 的配置并消费对应结果；两者均不复制训练实现。
+压缩分发、搜索可用性及后校准级联的当前限制见对应模块和组件文档。
 
 ## 5. 模块职责
 
@@ -64,8 +65,8 @@ HPO 负责生成 trial 训练配置，实验编排负责组合各 job 的训练�
 | ------------------------------ | --------------------------------------------------------- | ------------------------------------ |
 | `cli.py`                     | 命令参数、配置组合、操作分发和终端输出                    | 具体训练逻辑                         |
 | `runners/train.py`           | 单次训练流程编排                                          | batch、模型输出、loss 和 metric 语义 |
-| `runners/hpo.py`             | 训练配置覆盖、Study 编排、objective 提取与 run_train 调用 | 独立训练循环与任务专属算法           |
-| `runners/compress.py`        | 无训练剪枝、LUT 构建、量化与可选冻结评价编排             | 训练和微调调度                       |
+| `runners/hpo.py`             | 任务配置覆盖、Study 编排、runner 分发与 objective 提取   | 训练循环与任务专属算法               |
+| `runners/compress.py`        | 单次无训练剪枝、LUT 构建、量化与最终资产保存             | 网格展开、评价、训练和微调           |
 | `runners/postcalibrate.py`   | 后校准训练调度、可选级联转换、资产冻结与完整评价         | 独立训练循环与损失实现               |
 | `runners/experiment.py`      | train/HPO/compress 任务清单的串行编排、配置覆盖与异常策略 | 独立训练、参数采样与任务专属算法     |
 | `runners/components.py`      | 组件实例化与依赖注入                                      | 训练循环                             |
@@ -84,7 +85,7 @@ HPO 负责生成 trial 训练配置，实验编排负责组合各 job 的训练�
 
 当前 HPO 主编排位于 `runners/hpo.py`，可复用的采样、剪枝和结果处理位于 `hpo/`。
 实验主编排位于 `runners/experiment.py`，结果处理位于 `experiments/results.py`。
-实验编排消费统一的训练或 HPO 接口，任务差异留在配置和组件中。
+实验编排消费统一的操作接口，任务差异留在配置和组件中。
 
 ## 6. 单次训练主干
 
@@ -98,6 +99,7 @@ run_train(cfg, context=None, *, callbacks=()) -> TrainResult
 
 ```text
 准备 RunContext
+    → 写入训练配置快照（续训保留已有快照）
     → 设置 seed
     → 打开 tracking
     → 构建 DataModule、Model、Task
@@ -206,8 +208,8 @@ Task
 - 同一设置只有一个拥有者，其他模块通过引用或注入使用。
 
 CLI、实验编排与 HPO 复用 `utils.config.compose_config()`，但组合的配置层级不同：
-CLI 组合操作配置，实验编排按 job 的 `config_name` 组合训练或 HPO 配置，HPO 再根据 `training_config` 组合训练配方。
-HPO 在应用 trial 参数后解析插值，传给 `run_train` 的仍是完整、已解析的训练配置。
+CLI 组合操作配置，实验编排按 job 的 `config_name` 组合操作配置，HPO 再根据 `task_config` 组合 trial 的基础配方。
+HPO 在应用 trial 参数后解析插值，向对应 runner 传入完整、已解析的配置。
 
 ## 9. 指标、模型选择与结果
 
@@ -227,8 +229,8 @@ fit 指标快照不等于 best checkpoint 对应的全部指标。
 `experiments/results.py` 负责 `ExperimentResult` 的结构、任务记录、状态计数和保存。
 这些结果模块均消费普通数据，不直接读取 Trainer 内部状态。
 
-训练结果所需的 Lightning 状态快照集中在 `runners/lightning_state.py`；
-剪枝 Callback 在验证事件中读取中间指标并报告给 Optuna。
+训练结果所需的 Lightning 状态快照集中在 `runners/lightning_state.py`。
+独立的剪枝 Callback 可以报告验证中间指标，但当前 `run_hpo` 不注入它。
 
 ## 10. HPO、实验编排与 Tracking
 
@@ -237,14 +239,13 @@ fit 指标快照不等于 best checkpoint 对应的全部指标。
 ```text
 trial
     → 参数采样
-    → 训练配置
-    → 注入可选 pruning Callback
-    → run_train
+    → 任务配置
+    → 按 study_type 分发至 run_train / run_compress
     → 提取 objective
 ```
 
-搜索期间通过 HPO 配置的 `overrides` 关闭 post-fit test，`run_train` 不根据调用方身份自动切换执行策略。
-`TrialPruned` 保留原异常语义，交回 Optuna。
+训练搜索期间通过 HPO 配置的 `overrides` 关闭 post-fit test，`run_train` 不根据调用方身份自动切换执行策略。
+当前 HPO 不注入 pruning Callback；压缩 runner 不返回评价标量，压缩搜索尚未接通。
 具体接口、结果与当前支持范围见 [HPO 模块文档](docs/Module_Description/run_hpo.md)。
 
 ### 实验编排
@@ -278,8 +279,8 @@ Task 只使用 Lightning 的日志接口，
 ```text
 CLI → runners / data_build
 run_experiment → run_train / run_hpo / run_compress
-run_hpo → run_train
-run_postcalibration → run_train / run_compress
+run_hpo → run_train / run_compress
+run_postcalibration → run_train / 可选压缩转换（设计关系，当前未接通）
 runners → runtime / tracking / 组件
 Task → Model / Objective / 优化组件
 DataModule → Reader / Dataset / Transform / Collator

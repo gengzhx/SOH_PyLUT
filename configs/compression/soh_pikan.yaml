@@ -5,12 +5,8 @@ defaults:
 
 run:
   experiment: soh_pikan
-source:
-  training_config: training/soh_pikan
+
 compression:
-  active_edge_quotas:
-    "12.5": [128, 450, 240, 128, 4]
-    "25.0": [255, 900, 480, 256, 8]
-    "50.0": [510, 1800, 960, 512, 16]
-    "75.0": [765, 2700, 1440, 768, 24]
-    "100.0": [1020, 3600, 1920, 1024, 32]
+  retention_percentage: 12.5
+  resolution: 2
+  quantization_bit: 4

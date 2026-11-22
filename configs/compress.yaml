@@ -4,18 +4,12 @@ run:
   ckpt_path: null
 source:
   checkpoint: null
-  manifest_path: null
-  dataset_root: null
-  training_config: training/soh_pikan
-  overrides: []
 compression:
-  stage: all
   device: cpu
-  num_threads: 1
   chunk_size: 2048
-  retention_percentages: [12.5, 25.0, 50.0, 75.0, 100.0]
-  resolutions: [2, 4, 8, 16, 32, 64, 128]
-  quantization_bits: [4, 8, 16]
+  retention_percentage: 12.5
+  resolution: 2
+  quantization_bit: 4
   domain:
     margin_fraction: 0.02
     margin_floor: 0.0001

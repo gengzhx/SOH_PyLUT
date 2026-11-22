@@ -69,7 +69,9 @@
 - 来源：用户提供的本地 PhyLUT-SOH 项目；外部发布 URL 为 `UNKNOWN`。
 - 固定版本：`252a5751eadaf3baa0620a23d29d5417abcd57d1`，关键文件实际内容以下表 SHA-256 绑定。
 - 许可证：`UNKNOWN`；按行为独立组织实现，不引入参考包运行依赖，再分发许可仍待确认。
-- 对应阶段或用途：本项目 `compression/`、紧凑/LUT 模型、可选微调及压缩工程验证。
+- 对应阶段或用途：本项目的电池等权重要性、紧凑/LUT 算子及独立剪枝微调。
+  当前压缩工作流按单次保留率回溯构图，不调用 R32 固定配额嵌套实现；见
+  [模型压缩](../docs/Component_Description/model_compression.md)。
 - 推荐参考模块：`compression/{pruning,domains,lut_builder,quantization}.py`、
   `modeling/{compact_pikan,lut_pikan}.py`、`tasks/{physics_task,schedulers}.py`。
 - 不适用范围：不复制参考独立 epoch 引擎、治理/历史编号、自动恢复调度、历史实验指标、
@@ -77,10 +79,11 @@
 - 已知限制：本项目数据划分、上游选参协议不同；R32 实际 LUT 域仅追踪训练当前端点；
   B16 float32 整数模拟存在与精确整数 oracle 差 1 码的边界情况；
   第二道普通坐标 clamp 的精确边界梯度依赖 PyTorch 版本。上述行为均显式保留，不静默修正。
-- 检查状态：2026-11-17，Agent 已核对关键文件与只读数值对照：
+- 检查状态：2026-11-17，针对旧版固定配额压缩链核对关键文件与只读数值结果：
   同一测试权重、覆盖 61 块电池的 488 个 pair 上排名/五档 mask 一致；
   M25/M100、R2/R16/R128、Float/B4/B8/B16 的域、表、scale、codes、
-  所测预测与输入梯度一致。自动测试不依赖该参考目录。许可与再分发授权仍为 `PENDING`。
+  所测预测与输入梯度一致。该结果不验证现行剪枝 runner 或工作流。
+  自动测试不依赖该参考目录。许可与再分发授权仍为 `PENDING`。
 
 关键源码摘要（路径相对于 `src/phylut_soh/`）：
 

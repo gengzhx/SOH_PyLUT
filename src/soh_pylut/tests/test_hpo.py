@@ -102,7 +102,7 @@ def training_stub(monkeypatch, repository):
             "mlflow_run_id": None,
         }
 
-    monkeypatch.setattr(hpo, "run_train", train)
+    monkeypatch.setitem(hpo.STUDY_RUNNERS, "train", train)
     return received
 
 
@@ -203,7 +203,7 @@ def test_hpo_trial_isolation_objective_and_exports(
 
 def test_hpo_propagates_training_error(repository, grid_config, monkeypatch):
     failure = RuntimeError("训练失败原始异常")
-    monkeypatch.setattr(hpo, "run_train", Mock(side_effect=failure))
+    monkeypatch.setitem(hpo.STUDY_RUNNERS, "train", Mock(side_effect=failure))
 
     with pytest.raises(RuntimeError, match="训练失败原始异常") as error:
         hpo.run_hpo(grid_config, context=repository)
@@ -214,7 +214,7 @@ def test_hpo_propagates_training_error(repository, grid_config, monkeypatch):
 
 def test_hpo_all_pruned_does_not_report_success(repository, grid_config, monkeypatch):
     train = Mock(side_effect=optuna.TrialPruned("测试剪枝"))
-    monkeypatch.setattr(hpo, "run_train", train)
+    monkeypatch.setitem(hpo.STUDY_RUNNERS, "train", train)
 
     with pytest.raises(ValueError, match="No trials are completed"):
         hpo.run_hpo(grid_config, context=repository)
@@ -226,7 +226,7 @@ def test_hpo_all_pruned_does_not_report_success(repository, grid_config, monkeyp
 def test_hpo_continues_after_pruned_trial(
     repository, grid_config, training_stub, monkeypatch
 ):
-    train = hpo.run_train
+    train = hpo.STUDY_RUNNERS["train"]
     attempts = 0
 
     def prune_first(cfg, context=None, *, callbacks=()):
@@ -236,7 +236,7 @@ def test_hpo_continues_after_pruned_trial(
             raise optuna.TrialPruned("只剪枝第一个 trial")
         return train(cfg, context=context, callbacks=callbacks)
 
-    monkeypatch.setattr(hpo, "run_train", prune_first)
+    monkeypatch.setitem(hpo.STUDY_RUNNERS, "train", prune_first)
 
     result = hpo.run_hpo(grid_config, context=repository)
 

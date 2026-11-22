@@ -4,5 +4,6 @@ defaults:
   - _self_
 
 hpo:
+  study_type: train
   study_name: hust_pikan_loss
-  training_config: training/soh_pikan
+  task_config: training/soh_pikan

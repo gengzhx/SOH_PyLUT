@@ -42,8 +42,8 @@ uv run dlbuild-data dataset_build.seed=42
 | ---------------- | ------------------ | ----------------------------------------------------------------------------------- |
 | `dlbuild-data` | `build_dataset`  | CLI、Builder 和 SOHAdapter 均有实现；SOH 协议与验证见数据组件文档 |
 | `dltrain`      | `train`          | 训练编排、组件构建、数据、模型、Task 和 tracking 均有实现；具体配置组合仍需运行验证 |
-| `dlrun`        | `experiment`     | 已接通 train/HPO 任务清单的串行编排，具体行为与验收边界见实验模块文档             |
-| `dlhpo`        | `hpo`            | 已接通 Optuna 搜索及统一训练入口；支持具名搜索配置，详见 HPO 文档                  |
+| `dlrun`        | `experiment`     | 串行编排 train/HPO/compress job，具体行为与验收边界见实验模块文档 |
+| `dlhpo`        | `hpo`            | 已接通 Optuna 训练搜索；压缩分发存在但当前没有完整的压缩搜索链路，详见 HPO 文档 |
 
 `dlrun --validate-only` 可用于组合默认实验配置，但不加载子任务配置，也不证明实验编排能够执行。
 入口或业务实现改变时，应同步更新本表，不通过文档描述掩盖代码缺口。
@@ -69,6 +69,10 @@ uv run dlbuild-data dataset_build=XJTU --validate-only
 六模型单 seed 训练清单通过 `dlrun --config-name=experiment/soh_baseline` 选择。
 包含损失权重搜索、独立多 seed 训练及两组最佳 checkpoint 评价的完整流程使用
 [`workflows/baseline/run.py`](../Component_Description/baseline_experiment.md)，不由公共 CLI 自动展开。
+单次压缩可通过 `dlrun` 的通用 `compress` job 或 Python 调用；
+网格压缩和统一评价走 [`workflows/compression/run.py`](../Component_Description/model_compression.md)。
+该阶段脚本独立解析参数，支持 `--resume`，不支持公共 CLI 的 `--validate-only`；
+当前未注册独立的 `dlcompress` 命令。
 `continue` 策略下即使正常返回，整体 `status: failed` 仍对应 CLI 退出码 `1`；详见 [实验编排模块文档](run_experiment.md)。
 
 ## 3. 参数解析
@@ -166,7 +170,6 @@ seed = cfg["run"]["seed"]
 | `root`                 | 仓库根目录           |
 | `cwd`                  | 调用时的工作目录     |
 | `markers`              | 仓库标识文件和目录   |
-| `allow_absolute_paths` | 是否允许绝对路径     |
 | `config_overrides`     | 此次命令的覆盖表达式 |
 
 当前 CLI 要求从仓库根目录执行。

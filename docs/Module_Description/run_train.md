@@ -78,6 +78,7 @@ Python 调用方应自行完成配置组合和解析，不能将未组合的单�
 
 ```text
 准备 RunContext
+    → 保存训练配置快照
     → 设置随机 seed
     → 打开 tracking 作用域
         → 构建 DataModule
@@ -119,19 +120,19 @@ RunContext(
 <原运行目录>/checkpoints/<文件名>.ckpt
 ```
 
-续训沿用原运行目录。
+`run_train` 在准备运行目录后、启动训练前写入已解析配置 `config.yaml`。
+续训沿用原运行目录，保留已有快照，只在缺失时补写；快照不是续训参数的合并结果，
+也不记录每次续训的覆盖历史。压缩通过该快照重建上游模型并定位数据版本。
 
 `RunContext.checkpoint_path` 是传给 `trainer.fit(ckpt_path=...)` 的恢复输入，不是新 checkpoint 的保存目录。
 
-当前 CLI 中，`run.path` 和非空的 `run.ckpt_path` 必须使用仓库相对路径，解析后的路径受到仓库 `runs/` 范围约束；即使绝对路径位于该范围内，CLI 也不接受绝对路径输入。
-`TrainResult.run_dir` 及默认 checkpoint 路径为绝对路径，复制到 CLI 续训参数前需转换为仓库相对路径。
+`run.path` 和非空的 `run.ckpt_path` 的相对路径以仓库根目录为基准。
+`TrainResult.run_dir` 及默认 checkpoint 路径为绝对路径，也可使用等价的仓库相对路径传给 CLI。
 例如，将 `RUN_ID` 替换为原训练运行标识后：
 
 ```bash
 uv run dltrain --config-name=training/synthetic_mlp run.ckpt_path=runs/synthetic_mlp/RUN_ID/checkpoints/last.ckpt
 ```
-
-Python 调用可通过 `RepositoryContext` 控制是否接受绝对路径，但不会取消 `runs/` 范围约束。
 
 runner 不自动搜索 checkpoint，也不根据已有结果文件自动跳过训练。
 
@@ -640,8 +641,8 @@ scheduler 随后绑定 optimizer。
 实际生成哪些文件仍由 ModelCheckpoint 的保存频率、`save_top_k` 和 `save_last` 决定。
 
 异常收尾时，当前 tracking 将 `KeyboardInterrupt`、`SystemExit` 和 `InterruptedError` 归为 `KILLED`，其他异常按 `failed` 收尾。
-其中没有单独识别 Optuna 的 `TrialPruned`：启用 MLflow 时，相应 Run 按失败状态结束，但 Optuna 中仍记录为 `PRUNED`，不会因此改变异常传播及后续搜索行为。
-因此 tracking Run 的结束状态不能直接代替 HPO trial 状态，详见 [HPO 模块文档](run_hpo.md) 第 6.2 节。
+其中没有单独识别 Optuna 的 `TrialPruned`；如果调用方显式注入的 Callback 抛出该异常，
+相应 MLflow Run 按失败状态结束，异常继续传播。当前 [HPO runner](run_hpo.md) 不自动注入此类 Callback。
 
 ### 9.3 保存位置
 
@@ -649,6 +650,7 @@ scheduler 随后绑定 optimizer。
 
 ```text
 runs/<实验名>/<运行名>/
+├── config.yaml
 ├── checkpoints/
 │   ├── best.ckpt
 │   └── last.ckpt

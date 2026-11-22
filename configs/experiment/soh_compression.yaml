@@ -6,7 +6,11 @@ defaults:
 experiment:
   name: soh_pikan_compression
   on_error: raise
+  source_checkpoint: ???
+
   jobs:
-    - name: pikan_compress
-      type: compress
-      config_name: compression/soh_pikan
+    - name: pikan_compression_grid
+      type: hpo
+      config_name: hpo/soh_pikan_compression
+      overrides:
+        - 'hpo.source_checkpoint="${experiment.source_checkpoint}"'

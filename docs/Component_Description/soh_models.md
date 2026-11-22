@@ -116,7 +116,8 @@ SOH、MAE、RMSE 和 MAPE 都保持比例单位；MAPE 为 `0.01` 时表示 `1%`
 接收原训练的已解析配置和 checkpoint 路径（相对路径以仓库根目录为基准），
 仅恢复 Task/model 状态，再通过 `evaluate_task` 沿用相同 Task 的 validate/test 路径重算指标。
 它不恢复优化器、不训练、不写 checkpoint、不自动选择候选。
-单次 CLI 训练的调用方需自行保留原配置；实验 job 已自动保存 `config.yaml`。
+`run_train` 在训练目录保存 `config.yaml`；实验 job 另外保存自己的操作配置快照。
+独立补评仍需调用方把原训练配置传给 `evaluate_checkpoint`。
 
 默认保留原配置批数限制；正式配方本身评价完整 split，`full_split=True` 可显式解除调用方的批数限制。
 返回值含数据根目录、checkpoint、stage、batch_limit 和指标。

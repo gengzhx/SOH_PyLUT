@@ -7,8 +7,8 @@
 ```text
 实验配置 experiment.jobs
     → train job    → run_train
-    → hpo job      → run_hpo → 多次 run_train
-    → compress job → run_compress（纯转换）
+    → hpo job      → run_hpo → 多个 trial（按 study_type 分发）
+    → compress job → run_compress（单次纯转换）
                          ↓
                   ExperimentResult
 ```
@@ -37,7 +37,7 @@
 | `src/soh_pylut/experiments/results.py`  | 初始任务记录、结果结构、快照组装与保存 |
 | `src/soh_pylut/runners/train.py`        | 执行单次训练，返回 `TrainResult`     |
 | `src/soh_pylut/runners/hpo.py`          | 执行一项搜索，返回 `HpoResult`       |
-| `src/soh_pylut/runners/compress.py`     | 执行一次无训练压缩与可选评价，返回压缩结果 |
+| `src/soh_pylut/runners/compress.py`     | 执行一次无训练压缩，返回资产路径，不评价 |
 | `src/soh_pylut/utils/config.py`         | Hydra 配置组合与普通字典转换           |
 | `src/soh_pylut/cli.py`                  | 命令参数、顶层配置组合及操作分发       |
 | `configs/experiment.yaml`                 | 公共默认实验配置                       |
@@ -120,7 +120,8 @@ experiment:
 ```text
 train job：训练配方 → job overrides → 完整训练配置 → run_train
 hpo job：  HPO 方案 → job overrides → HPO 配置 → run_hpo
-             → 训练配方 + hpo.overrides + trial 参数 → run_train
+             → 任务配方 + hpo.overrides + trial 参数 → 对应 runner
+compress job：压缩配方 → job overrides → 单次转换配置 → run_compress
 ```
 
 因此，训练 job 可以直接覆盖 `run.seed`、`trainer.max_epochs` 或选择 `model=mlp_small`。
@@ -133,12 +134,15 @@ overrides:
   - 'hpo.overrides=["execution.post_fit_test=false","trainer.max_epochs=1"]'
 ```
 
-重写 `hpo.overrides` 会替换原列表，必须保留搜索期间关闭测试的设置及其他必要覆盖。
+重写 `hpo.overrides` 会替换原列表；训练搜索必须保留关闭测试的设置及其他必要覆盖。
 实验 runner 不自动修改测试策略、训练 seed 或采样 seed。
 `hpo.sampler.seed` 控制参数采样，`run.seed` 控制训练随机状态，二者不能混为一谈。
 
 每个 job 独立调用 `compose_config()`，再使用 `to_plain_dict()` 解析插值并生成普通字典。
-HPO 内部仍按自身流程保留训练配置插值，待采样参数覆盖后再解析，详见 [HPO 模块文档](run_hpo.md)。
+HPO 内部仍按自身流程保留任务配置插值，待采样参数覆盖后再解析，详见 [HPO 模块文档](run_hpo.md)。
+自定义 `compress` job 可选择 `compression/soh_pikan` 并显式覆盖 `source.checkpoint`。
+仓库的 `experiment/soh_compression` 不是这个例子：它声明了一个尚缺 HPO 配方的 `hpo` job。
+M/R/B 网格、统一评价和续跑应使用[压缩工作流](../Component_Description/model_compression.md)。
 
 ## 4. 主编排与状态保存
 
@@ -248,8 +252,9 @@ runs/experiments/<experiment.name>/<时间戳-标识>/
 训练和模型产物仍由子 runner 保存：
 
 - train job 的指标、checkpoint 路径和可选 MLflow Run ID 位于 `TrainResult`，模型状态在 `.ckpt` 文件中。
-- hpo job 的搜索汇总、最优参数和训练配置由 `run_hpo` 保存，各 trial 仍有独立训练产物。
-- 修改 `experiment.output_dir` 不会移动训练或 HPO 产物，也不覆盖 `run.experiment` 或 `hpo.study_name`。
+- hpo job 的搜索汇总、最优参数和任务配置由 `run_hpo` 保存，各 trial 仍有独立产物。
+- compress job 的 `result.manifest` 指向子 runner 保存的单个资产；该 job 不输出评价表。
+- 修改 `experiment.output_dir` 不会移动子 runner 产物，也不覆盖 `run.experiment` 或 `hpo.study_name`。
 
 默认目录隔离依赖子任务自身的路径配置；重复指定同一个续训 checkpoint 或固定 checkpoint 目录，仍可能共享产物位置。
 具体约束见 [单次训练模块文档](run_train.md) 和 [HPO 模块文档](run_hpo.md)。
@@ -283,7 +288,7 @@ runs/experiments/<experiment.name>/<时间戳-标识>/
 
 需要区分实验记录与子 runner 内部保存：子 runner 内部的文件保存异常属于该 job 的执行异常，可以由实验的 `continue` 策略处理；实验自身记录写入失败则必须停止。
 实验策略不改变 HPO 内部的 `catch=()`：一个普通 trial 异常仍会停止该 Study，`continue` 仅允许转到下一个实验 job。
-Optuna 剪枝由 HPO 自行处理，不把每个被剪枝的 trial 直接算作失败的实验 job。
+Optuna 管理各 trial 的状态；当前 HPO 不从配置注入 trial 剪枝回调。
 
 准备仓库上下文、解析并创建实验目录、创建初始记录发生在主函数的外层 `try` 之前；这些步骤失败时直接传播，不保证存在实验错误日志。
 正常运行中的任务边界保存可以减少信息丢失，但不能保证强制杀进程、断电或磁盘故障时完成收尾。

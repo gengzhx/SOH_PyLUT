@@ -11,7 +11,7 @@
 
 基本原则：
 
-- 单次训练、实验编排和 HPO 共享 `run_train`。
+- 单次训练、实验训练 job 和训练 HPO trial 共享 `run_train`。
 - 数据、模型和训练算法的差异通过组件及配置表达。
 - 公共 runner 不解释具体 batch、模型输出、loss 或 metric。
 - 配置声明不代表功能已经实现，实际支持范围以消费代码和验证结果为准。
@@ -25,20 +25,21 @@
 | ---------------------- | ------------------- | -------------------------------- |
 | `build_dataset.yaml` | `dlbuild-data`    | 构建并保存数据版本、划分和统计量 |
 | `train.yaml`         | `dltrain`         | 组合组件并执行一次训练           |
-| `compress.yaml`      | `run_compress` / `dlrun` | 组合无训练压缩与可选评价参数 |
-| `postcalibrate.yaml` | 后校准 workflow / Python | 组合校准方法、标签预算、级联及完整评价 |
+| `compress.yaml`      | `run_compress` / `dlrun` 的 `compress` job | 只配置一个无训练转换；评价由压缩 workflow 负责 |
+| `postcalibrate.yaml` | 后校准 workflow / Python（阶段入口暂不可运行） | 组合校准方法、标签预算、级联及完整评价 |
 | `experiment.yaml`    | `dlrun`           | 定义有序训练、HPO 与压缩任务清单 |
 | `hpo.yaml`           | `dlhpo`           | 定义超参数搜索方案               |
 
 注册命令不代表对应执行链路已经可用，当前限制见第 8 节。
 
-`train.yaml` 是训练配置的基础。实验编排按 job 类型调用训练或 HPO，HPO 根据训练配方生成独立的 trial 配置，最终共享同一个 `run_train`：
+`train.yaml` 是训练配置的基础。实验编排按 job 类型选择操作，HPO 按 study 类型分发 trial：
 
 ```text
 单次训练 → run_train
-HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
+HPO → run_hpo → 任务配方 + trial 参数覆盖 → run_train / run_compress
 实验编排 → train job → 训练配方 + job overrides → run_train
-         → hpo job → HPO 方案 + job overrides → run_hpo → run_train
+         → hpo job → HPO 方案 + job overrides → run_hpo
+         → compress job → 单次压缩配方 + job overrides → run_compress
 ```
 
 实验编排和 HPO 不应直接把自身配置当作训练配置，也不应复制训练循环。
@@ -86,8 +87,10 @@ HPO → run_hpo → 训练配方 + trial 参数覆盖 → run_train
 `overrides` 不会自动向下传递。例如 Baseline 的 `search.overrides` 作用于搜索实验清单，
 HPO job 的预算应在该清单的 job 或 HPO 配方里调整。阶段顺序、运行时参数传递及快照由
 各 workflow 入口负责，不存在通用 workflow runner。已接入的示例见
-[正式基线实验](../Component_Description/baseline_experiment.md)；文件采用相同写法
-不代表入口已经支持该配置。
+[正式基线实验](../Component_Description/baseline_experiment.md)和
+[模型压缩](../Component_Description/model_compression.md)。压缩 workflow 的
+`compress.task_config` 指向一次转换；`compress.grid` 和顶层 `evaluation`
+只由阶段脚本消费，不交给 `run_compress`。同样的 YAML 写法不代表其他入口已接入。
 
 ## 3. 默认训练配置
 
@@ -360,7 +363,7 @@ model_checkpoint:
   save_last: true
 ```
 
-配置中的 Callback 描述由 factory 实例化；调用方还可以额外注入 Callback 实例，例如 HPO pruning callback。
+配置中的 Callback 描述由 factory 实例化；Python 调用方还可以显式注入 Callback 实例。
 
 两者分别通过 `callbacks_cfg`（根级具名配置映射）和 `callbacks`（运行时 Callback 实例序列）传入 factory，再统一组装到 Trainer。
 
@@ -441,6 +444,7 @@ Callback 的 `monitor` 必须与 Task 实际记录的指标名称一致，`mode`
 
 ```text
 runs/<experiment>/<时间戳>-<随机标识>/
+├── config.yaml
 ├── checkpoints/
 └── train_result.yaml
 ```
@@ -451,11 +455,11 @@ runs/<experiment>/<时间戳>-<随机标识>/
 <原运行目录>/checkpoints/<文件>.ckpt
 ```
 
-并沿用原运行目录。
+并沿用原运行目录；已有 `config.yaml` 不覆盖，缺失时才补写。
 
-路径解析由 runtime 统一负责。当前 CLI 要求从仓库根目录执行，`run.path` 和非空的 `run.ckpt_path` 必须使用仓库相对路径，解析后位于仓库 `runs/` 范围内。
-HPO 的 `hpo.output_dir` 遵循相同的路径约束；不能假定任意修改 `work_dir` 就能写入任意位置。
-结果中的 `run_dir` 及默认 checkpoint 路径为绝对路径，将其用于 CLI 续训前需转换为仓库相对路径；具体示例见 [run_train 模块文档](run_train.md) 第 4.1 节。
+路径解析由 runtime 统一负责。CLI 从仓库根目录执行，`run.path`、非空的
+`run.ckpt_path` 及 `hpo.output_dir` 的相对路径均以仓库根目录为基准，而不是 `work_dir`。
+具体示例见 [run_train 模块文档](run_train.md) 第 4.1 节。
 
 ### 4.9 `execution`：训练主干执行策略
 
@@ -489,10 +493,11 @@ HPO 搜索期间应关闭 post-fit test，避免使用测试集选择超参数�
 组合成功不代表组件能够导入、构建或训练。
 
 当前 CLI 在分发前调用 `to_plain_dict()`，向对应 runner 传入已组合、解析的操作配置。
-`run_train` 接收完整训练配置，不再次解析命令行或选择训练配方；`run_hpo` 接收的是搜索配置，仍需根据 `hpo.training_config` 组合训练配方。
+`run_train` 接收完整训练配置，不再次解析命令行或选择训练配方；`run_hpo` 接收搜索配置，
+根据 `hpo.task_config` 组合任务配方，再按 `hpo.study_type` 分发。
 
 公共组合入口为 `utils.config.compose_config(config_dir, *, config_name, overrides=())`，返回尚未解析插值的 `DictConfig`。
-CLI 用它组合操作配置；HPO 用它组合训练配方，在写入 trial 参数后才调用 `to_plain_dict()`，以保留参数引用关系。
+CLI 用它组合操作配置；HPO 用它组合任务配方，在写入 trial 参数后才调用 `to_plain_dict()`，以保留参数引用关系。
 
 直接从 Python 传入普通字典时，不会自动组合 defaults 或解析字典中的插值，调用方应准备完整配置。
 
@@ -637,14 +642,15 @@ defaults:
 
 hpo:
   study_name: my_search
-  training_config: training/synthetic_mlp
+  study_type: train
+  task_config: training/synthetic_mlp
   n_trials: 10
 ```
 
 这两类方案覆盖编排参数，不另行维护训练流程。HPO 支持单目标串行搜索，具体接口见 [HPO 模块文档](run_hpo.md)；实验编排支持按顺序执行 `train`、`hpo`、`compress` job，具体接口、结果和异常策略见 [实验编排模块文档](run_experiment.md)。
 
-`jobs[].overrides` 作用于 `config_name` 指定的操作配置。HPO job 内部训练的固定覆盖仍由 `hpo.overrides` 管理，不能把它与 job 覆盖列表混为一层。
-重新声明 `jobs` 或 `hpo.overrides` 列表会替换原列表；修改后者时必须保留搜索期间关闭测试的设置。
+`jobs[].overrides` 作用于 `config_name` 指定的操作配置。HPO job 内部任务的固定覆盖仍由 `hpo.overrides` 管理，不能把它与 job 覆盖列表混为一层。
+重新声明 `jobs` 或 `hpo.overrides` 列表会替换原列表；训练搜索修改后者时须保留关闭测试的设置。
 当前没有 `training_configs + matrix` 的自动展开接口，也不自动计算多 seed 统计或将 HPO 最优参数传给后续任务。
 
 其他要求：
@@ -694,7 +700,7 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 | ---------------------------------------------- | ------------------------ |
 | `src/soh_pylut/cli.py`                     | 配置组合与操作分发       |
 | `src/soh_pylut/runners/train.py`           | 单次训练编排             |
-| `src/soh_pylut/runners/hpo.py`             | Optuna 搜索及 trial 训练编排 |
+| `src/soh_pylut/runners/hpo.py`             | Optuna 搜索及 trial 操作分发 |
 | `src/soh_pylut/runners/compress.py`        | 剪枝、LUT 与量化压缩编排 |
 | `src/soh_pylut/runners/experiment.py`      | train/HPO/compress 任务清单串行编排 |
 | `src/soh_pylut/experiments/results.py`     | 实验任务记录、状态计数与结果保存 |
@@ -709,7 +715,7 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 ### 8.1 已有配置与接口
 
 - 数据构建已有 SyntheticAdapter、SOHAdapter，前者生成示例宽表，后者按 `source.dataset/root`
-  选择四种来源之一并生成电池隔离的 pair 数组；当前 SOH 组配置只有 `XJTU.yaml`。
+  选择四种来源之一并生成电池隔离的 pair 数组；当前 SOH 组配置包含 `XJTU.yaml` 和 `HUST.yaml`。
 - components 已实现 DataModule、Model 和 Task 的 Hydra 实例化及运行时依赖注入。
 - TemplateDataModule 从已有数据版本还原 Adapter 并调用 read_dataset，构建和缓存三个划分的 Dataset；不在训练时重新划分或拟合统计量。
 - 数据组件已支持有序 Compose 流水线、统计量注入、`transform: null` 和 `collate: null`。
@@ -724,15 +730,15 @@ uv run dltrain --config-name=training/synthetic_mlp --validate-only
 
 ### 8.2 当前限制与验证边界
 
-- SOH 构建可用不等于训练配方已接入；尚无匹配 pair 字典数组的 SOH 训练 Dataset 和配置。
-  其 per-CSV 全轨迹归一化已应用于产物，不应再套用 synthetic 的 StandardizeFeatures。
+- SOH pair 已接入六模型训练配方。per-CSV 全轨迹归一化已应用于产物，
+  不应再套用 synthetic 的 StandardizeFeatures；见 [SOH 六模型](../Component_Description/soh_models.md)。
 - 当前 DataModule 一次读取三个划分并共用同一条变换流水线，没有内置训练专用随机增强或大数据懒加载策略。
 - 当前 SupervisedTask 要求非空且名称唯一的 Objective、标量均值损失及共同 batch 首维；异构输出或特殊归一化需要调整组件或替换 Task。
 - 指标快照只接受可转为 float 的标量，不自动对向量指标取平均。
 - 当前配置不支持多个 ModelCheckpoint 的主次角色选择，组合损失也不单独输出各损失项日志。
 - tracking 不自动上传完整配置、源码或整个运行目录；关闭 tracking 的训练通过不能替代 MLflow 路径的验证。
 - GPU、分布式和续训需要分别验证，不能仅根据配置字段或 sync_dist 选项认定端到端行为已验收。
-- HPO 已实现单目标串行搜索、可选剪枝及 YAML 结果导出；当前使用内存 Study，不提供数据库恢复或并行 trial。详见 [HPO 模块文档](run_hpo.md)。
+- HPO 已实现单目标串行训练搜索和 YAML 结果导出；当前不注入 trial 剪枝回调，不提供数据库恢复或并行 trial。压缩搜索尚无评价目标链路，详见 [HPO 模块文档](run_hpo.md)。
 - 实验编排支持串行 `train`/`hpo`/`compress` job、状态快照、按 job 续跑和异常策略；没有矩阵自动展开、依赖调度或统计聚合。公共 CLI 的顶层 `--validate-only` 不加载各 job 的配置，详见 [实验编排模块文档](run_experiment.md)。
 
 ### 8.3 配置复用建议

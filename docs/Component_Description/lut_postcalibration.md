@@ -7,8 +7,16 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 资产导出，以及冻结后的 MAE/MAPE/MSE/RMSE 和百分比拐点误差。不训练 Float 表，
 不修改活动图、LUT 域、scale 或硬前向契约，不重新划分原 Train/Val/Test。
 
-Compression 现在只做剪枝、采样和量化；`finetune` 配置不再有效。原剪枝微调配方
-保留为 `training/soh_pruned_pikan`，与量化校准共用公共 `run_train`。
+[Compression](model_compression.md) 的包内 runner 只做单次剪枝、采样和量化。
+独立剪枝微调 `training/soh_pruned_pikan` 和量化校准 `training/soh_lut_postcalibration`
+仍使用公共 `run_train`，应输入新格式资产（`weights` 为文件名）。
+
+**当前限制：** `workflows/postcalibration/run.py` 和 `run_postcalibration` 导入时仍依赖
+已移除的 `compression.artifacts.state_hash`，当前无法启动，包括 `--validate-only`。
+即使越过导入，阶段 runner 仍按旧 manifest 的 `weights.sha256` 和旧资产写入签名消费，
+级联也仍传入 `source.manifest_path` / `compression.stage=lut` 并读取旧 `members` 结果。
+下文保留多资产调度、级联和阶段内产物的设计，不代表这些路径已适配当前压缩接口。
+
 参考行为与许可边界见 [参考索引](../../reference_code/INDEX.md)；不导入参考包、
 复制其 epoch 引擎或把历史精度作为验收阈值。
 
@@ -21,7 +29,7 @@ Compression 现在只做剪枝、采样和量化；`finetune` 配置不再有效
 | `src/soh_pylut/tasks/postcalibration_task.py` | 监督/PDE/锚点/可选单调损失、单优化器、裁剪、投影与选模 |
 | `src/soh_pylut/runners/postcalibrate.py` | 多资产校准、可选级联、来源关联、冻结及统一评价 |
 | `src/soh_pylut/evaluation/postcalibration.py` | 完整回归、轨迹、拐点、成本与校准前后对比 |
-| `workflows/postcalibration/run.py` | 配置化阶段入口 |
+| `workflows/postcalibration/run.py` | 多资产阶段入口，当前因旧资产依赖无法启动 |
 | `workflows/postcalibration/prepare_views.py` | 使用正式数据视图函数预先导出预算摘要，不训练 |
 | `configs/postcalibration/soh_pikan.yaml` | 继承 `postcalibrate.yaml` 的具名阶段方案 |
 | `configs/postcalibration/soh_few_battery.yaml` | 1/2/3 块训练电池的严格少电池方案 |
@@ -37,9 +45,8 @@ Compression 现在只做剪枝、采样和量化；`finetune` 配置不再有效
     → 冻结全部资产 → 指定 Val/Test 完整评价
 ```
 
-单次训练通过 [公共训练接口](../Module_Description/run_train.md)；
-跨阶段通过 manifest 衔接，不修改公共训练 runner。当前阶段由 workflow/Python
-调用，不新增 `dlrun` job 类型或通用依赖图。
+单次训练通过 [公共训练接口](../Module_Description/run_train.md) 按 manifest 加载权重。
+多资产阶段原设计由 workflow/Python 调用，不新增 `dlrun` job 类型或通用依赖图。
 
 ## 3. 方法和优化
 
@@ -167,8 +174,8 @@ count 与 indices 均为空时使用完整 Train，保持原有训练池行为�
 原 NPZ 的输入也按 split 解压后过滤，不宣称准备过程从未读取集合外的数组字节或未授权标签。
 监督 batch 的未授权真实值不会暴露给模型。摘要中的文件哈希也会读取 NPZ 原始文件字节。
 
-训练 DataModule 不打开 Test。全部资产冻结后才进行完整 Val/Test 标签评价，结果不反馈选模。
-“零标签”仅指当前校准步骤，不涵盖基础模型或上游剪枝微调；级联资产保留上游来源与预算。
+训练 DataModule 不打开 Test。多资产阶段的设计是在全部资产冻结后才进行完整 Val/Test 标签评价，结果不反馈选模。
+“零标签”仅指当前校准步骤，不涵盖基础模型或上游剪枝微调。
 有标签方法默认使用完整 Val 选模，因此标签比例应称“训练标签预算”，验证标签数量单独报告。
 视图清单升级为 v2；源身份、训练电池或物理池范围变化不能作为原 checkpoint 的同一训练续跑，
 旧 v1 视图 checkpoint 也不会被静默当作新协议恢复。
@@ -178,26 +185,14 @@ count 与 indices 均为空时使用完整 Train，保持原有训练池行为�
 
 ## 5. 配置与最小使用
 
-输入必须是明确的 `runs/` 内资产清单，例中的路径需替换为实际文件。
-首版预算维度在 `calibration`，训练超参在具名训练配方或 `training.overrides`；
-源码不硬编码实验矩阵。
+独立 `dltrain` 输入为明确的资产清单，例中的路径需替换为实际文件。
+剪枝微调输入为连续紧凑资产（压缩时令 R/B 为 `null`），量化校准输入为 B4/B8/B16 资产。
+独立训练用 `data`、`task` 与训练配方覆盖项控制预算和方法。
 
-阶段配置将 `calibration.train_battery_counts` 与 `battery_selection_seeds` 展开为电池选择矩阵，
+多资产阶段配置设计将 `calibration.train_battery_counts` 与 `battery_selection_seeds` 展开为电池选择矩阵，
 再组合方法、标签比例和训练 seed。也可用 `calibration.train_battery_indices` 指定固定集合，
 此时 counts 必须保留 `[null]`。全部电池/显式编号不依赖选择 seed，不因此重复展开相同实验。
 不同选择 seed 不保证产生不同集合，应核对实际编号；不同电池选择分组统计，不冒充独立训练 seed。
-
-严格少电池方案：
-
-```bash
-uv run --frozen python workflows/postcalibration/run.py \
-  --config-name=postcalibration/soh_few_battery \
-  'sources=[{id:M25_R8_B4,manifest_path:runs/ASSET/manifest.yaml}]' \
-  'calibration.train_battery_counts=[1,2,3]' \
-  'calibration.battery_selection_seeds=[0,1]' \
-  'evaluation.splits=[val]' \
-  'training.overrides=["runtime=cpu","trainer.max_epochs=2","trainer.limit_train_batches=2","runtime.dataloader.num_workers=0"]'
-```
 
 仅训练指定电池，并使用这些电池内 10% 的循环标签：
 
@@ -212,28 +207,9 @@ uv run --frozen dltrain --config-name=training/soh_lut_postcalibration \
 阶段入口对应 `calibration.physics_scope=all_train`。单次配方也可用 `data.train_battery_count=2`
 配合 `data.battery_selection_seed` 选电池；两种入口使用相同选择函数。
 
-当前阶段脚本直接消费 `postcalibration/` 下的具名配置。调用时显式传 `--config-name`，
-不使用尚未接入的默认 `workflow/soh_postcalibration`：
-
-```bash
-uv run --frozen python workflows/postcalibration/run.py --validate-only \
-  --config-name=postcalibration/soh_pikan \
-  'sources=[{id:M25_R8_B4,manifest_path:runs/ASSET/manifest.yaml}]'
-```
-
-小规模 CPU 闭环，完整评价 Val，但不访问 Test：
-
-```bash
-uv run --frozen python workflows/postcalibration/run.py \
-  --config-name=postcalibration/soh_pikan \
-  'sources=[{id:M25_R8_B4,manifest_path:runs/ASSET/manifest.yaml}]' \
-  'calibration.label_fractions=[0.0,0.1]' \
-  'evaluation.splits=[val]' \
-  'training.overrides=["runtime=cpu","trainer.max_epochs=2","trainer.limit_train_batches=2","runtime.dataloader.num_workers=0"]'
-```
-
-正式阶段默认评价完整 Val/Test，不能用缩减训练路径的通过宣称正式精度恢复。
-在真实 Test 上执行后不得根据结果修改同一候选面板再宣称无反馈评价。
+多资产方案仍保存在 `configs/postcalibration/`，当前不是可执行示例。
+可用 `workflows/postcalibration/prepare_views.py` 独立导出 Train/Val 预算摘要；
+它不导入阶段 runner，也不训练。
 
 独立零标签量化训练：
 
@@ -252,29 +228,19 @@ uv run --frozen dltrain --config-name=training/soh_lut_postcalibration \
   task.anchor_soh=1.0 task.anchor_weight=1.0
 ```
 
-未校准、纯物理与带锚点方法的配置化对照（执行前先用 `--validate-only` 检查矩阵）：
-
-```bash
-uv run --frozen python workflows/postcalibration/run.py --validate-only \
-  --config-name=postcalibration/soh_physics_anchor \
-  'sources=[{id:M25_R8_B4,manifest_path:runs/ASSET/manifest.yaml}]'
-```
-
-去掉 `--validate-only` 才会训练。需要修改先验时通过
-`training.overrides` 传递 `task.anchor_soh`、`task.anchor_weight`；默认矩阵不因新增方法而扩大。
-该具名方案继承原数据、资源和训练预算，不默认运行全 M/R/B 矩阵。
-
 独立剪枝微调仍使用 `training/soh_pruned_pikan`。若手动将其改为任一零标签物理方法，
 须同时设置 `task.beta=0 task.profile=recovery task.monitor=val_objective`；
-阶段 runner 自动进行这一转换。恢复训练使用原次训练 `run.ckpt_path`，不改用校准后资产作为原源；
-checkpoint 核对源资产摘要、数据视图和目标语义，改变标签预算需要新训练。
+恢复训练使用原次训练 `run.ckpt_path`，不改用校准后资产作为原源；
+checkpoint 核对源 manifest 的摘要、数据视图和目标语义。新 manifest 不含权重摘要，
+仅核对 manifest 不能发现同名权重文件被替换。改变标签预算需要新训练。
 
-`cascade.enabled=true` 为每个紧凑父状态重新调用纯 Compression，再调用 LUT 后校准。
+旧级联设计用 `cascade.enabled=true` 为每个紧凑父状态重新转换，再做 LUT 后校准；
+当前尚未适配单次 checkpoint 压缩接口。
 通过 `cascade.overrides` 限制 R/B 及转换资源。子过程不执行最终评价，父阶段在全部后代冻结后统一评价。
 对于已校准且显式限制了训练电池的紧凑父模型，其 LUT 后代沿用同一实际电池集合，不重新扩大范围。
 这个选项会扩大训练矩阵，必须显式控制预算；不会自动沿用校准前的旧 LUT。
 
-## 6. 性能、拐点与标准产物
+## 6. 多资产阶段的评价与产物设计
 
 回归复用 `SOHRegressionMetric`，按 x1/y1 统计 MAE/MAPE/MSE/RMSE/count。
 SOH 为比例，MAPE 为比例，不隐式乘 100。轨迹按电池/循环去重，优先 x1 并补末端 x2；
@@ -311,8 +277,9 @@ runs/postcalibration/<name>/<id>/
 
 ## 7. 验证与限制
 
-`src/soh_pylut/tests/test_postcalibration.py` 使用不依赖参考目录的 CPU fixture，
-覆盖嵌套预算、端点去重、未授权标签排除、零标签 NPZ 访问封锁、两池循环、
+`src/soh_pylut/tests/test_postcalibration.py` 保留 CPU fixture，当前因缺少 `state_hash`
+在收集阶段报 `ImportError`，下列既有测试覆盖不代表已在新压缩接口上通过：
+嵌套预算、端点去重、未授权标签排除、零标签 NPZ 访问封锁、两池循环、
 精确/显式电池选择、不同数量/选择 seed 矩阵、真实 batch 双池隔离、原 Val/Test 不变、
 完整 Train 物理池对照、级联电池集合继承及 prepare_views 入口一致性、
 原剪枝损失对照、三位宽 PDE 梯度、Data-only 不计算物理、完整参考 LR 轨迹与状态恢复、
@@ -322,10 +289,13 @@ runs/postcalibration/<name>/<id>/
 固定全池锚点每步使用而验证只统计一次、不同 batch_size 下完整验证目标一致、
 三位宽与紧凑模型训练、两个零标签方法的标签访问封锁、严格子集/完整 Train 物理池、
 原 Val 独立、级联锚点范围继承、先验参数变更拒绝续训和资产/CSV 元数据。
-压缩算法及原硬前向对照继续由 `test_compression*.py` 覆盖。验证命令：
+新压缩资产到独立剪枝微调的 CPU 闭环由
+`test_compression_workflow.py::test_pruned_finetuning_runs_standalone_via_dltrain` 验证通过；
+另用 CPU fixture 验证了单次压缩 job 的 B4 资产可启动独立 LUT 校准并保存最佳 checkpoint。
+这两项均不覆盖多资产或级联入口。验证当前阶段入口阻塞的命令：
 
 ```bash
-uv run --frozen pytest -q
+uv run --frozen pytest -q src/soh_pylut/tests/test_postcalibration.py
 ```
 
 工程闭环不保证精度改善。真实 HUST 正式预算、多 seed 结果、跨数据集迁移、
