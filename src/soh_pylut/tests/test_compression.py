@@ -375,7 +375,7 @@ def test_asset_is_self_contained_stores_real_codes_and_rejects_overwrite(tmp_pat
     moved = tmp_path / "independent" / "asset.pt"
     moved.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(saved, moved)
-    restored, _ = load_model_asset(moved)
+    restored = load_model_asset(moved)
     x = torch.rand(3, 17)
     torch.testing.assert_close(restored({"x1": x})["y"], model({"x1": x})["y"], atol=0, rtol=0)
     assert _state_hash(restored.dynamical_F) == _state_hash(model.dynamical_F)

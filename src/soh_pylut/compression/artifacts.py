@@ -90,9 +90,12 @@ def save_model_asset(
 
 
 def load_model_asset(
-    asset_path: str | Path, *, device: str | torch.device = "cpu",
-) -> tuple[nn.Module, dict[str, Any]]:
-    """从单个 .pt 压缩资产重建模型并严格加载权重。"""
+    asset_path: str | Path | None,
+    device: str | torch.device = "cpu",
+) -> nn.Module:
+    """从单个 .pt 压缩资产重建模型并严格加载权重，可直接作为 Hydra _target_。"""
+    if asset_path is None:
+        raise ValueError("model.asset_path must point to a model asset .pt file")
     payload = torch.load(Path(asset_path), map_location="cpu", weights_only=False)
     solution = _build_solution(payload["solution_meta"])
     model = instantiate(
@@ -102,15 +105,4 @@ def load_model_asset(
         _convert_="all",
     )
     model.load_state_dict(payload["state_dict"], strict=True)
-    return model.to(device), payload
-
-
-def load_asset_model(
-    asset_path: str | Path | None,
-    device: str | torch.device = "cpu",
-) -> nn.Module:
-    """从单文件压缩资产 .pt 重建并初始化模型，供 Hydra/run_train 直接实例化。"""
-    if asset_path is None:
-        raise ValueError("model.asset_path must point to a model asset .pt file")
-    model, _ = load_model_asset(asset_path, device=device)
-    return model
+    return model.to(device)

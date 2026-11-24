@@ -1,2 +1,2 @@
-_target_: soh_pylut.compression.artifacts.load_asset_model
+_target_: soh_pylut.compression.artifacts.load_model_asset
 asset_path: null

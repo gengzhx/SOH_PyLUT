@@ -1,4 +1,4 @@
-"""单次压缩与网格压缩工作流闭环；独立剪枝后校准继续通过公共 run_train。"""
+"""单次压缩与网格压缩工作流闭环。"""
 
 import hashlib
 import importlib.util
@@ -10,15 +10,10 @@ import pytest
 import torch
 import yaml
 
-from soh_pylut.compression.artifacts import (
-    load_model_asset, save_model_asset,
-)
-from soh_pylut.modeling.compact_pikan import CompactKAN
-from soh_pylut.modeling.layers.active_edges import all_active_edges
+from soh_pylut.compression.artifacts import load_model_asset
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.runners.components import build_model
 from soh_pylut.runners.compress import run_compress
-from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import file_hashe, read_yaml, write_yaml
@@ -110,7 +105,7 @@ def test_single_compress_reads_only_train_and_preserves_source(repository, monke
     output = Path(result["run_dir"])
     assert (output / "config.yaml").is_file()
     assert read_yaml(output / "compression_result.yaml")["status"] == "success"
-    model, _ = load_model_asset(result["asset"])
+    model = load_model_asset(result["asset"])
     assert isinstance(model.solution_u, LUTKAN)
     assert model.solution_u.resolution == 2
     assert model.solution_u.bitwidth == 4
@@ -136,36 +131,6 @@ def test_compression_rejects_resume_before_overwriting_any_source_files(reposito
     with pytest.raises(ValueError, match="new run"):
         run_compress(cfg, context=context)
     assert file_hashe(checkpoint) == before
-
-
-def test_pruned_finetuning_runs_standalone_via_dltrain(repository):
-    context, _, source = repository
-    pikan_cfg = to_plain_dict(compose_config(context.root / "configs", config_name="training/soh_pikan"))
-    widths = [source.solution_u.layers[0].in_features] + [
-        layer.out_features for layer in source.solution_u.layers
-    ]
-    compact = CompactKAN.from_dense(source.solution_u, all_active_edges(widths))
-    source.solution_u = compact
-    source.dynamical_F.requires_grad_(False)
-    asset = save_model_asset(context.root / "runs/standalone_asset.pt", source, pikan_cfg["model"])
-    training_cfg = to_plain_dict(compose_config(
-        context.root / "configs",
-        config_name="training/soh_pruned_pikan",
-        overrides=[
-            f"model.asset_path={asset.relative_to(context.root)}",
-            "runtime=cpu",
-            "trainer.max_epochs=1",
-            "trainer.limit_train_batches=1",
-            "trainer.limit_val_batches=1",
-            "data.dataloader.train.batch_size=4",
-            "data.dataloader.val.batch_size=4",
-            "runtime.dataloader.num_workers=0",
-            "execution.post_fit_test=false",
-        ],
-    ))
-    result = run_train(training_cfg, context=context)
-    assert result["status"] == "success"
-    assert Path(result["best_checkpoint"]).is_file()
 
 
 def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypatch):

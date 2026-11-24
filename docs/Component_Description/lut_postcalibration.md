@@ -9,7 +9,7 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 
 [Compression](model_compression.md) 的包内 runner 只做单次剪枝、采样和量化。
 单次剪枝微调（`postcalibration/single_pruned`）与单次量化校准（`postcalibration/single_lut`）
-均继承 `configs/postcalibrate.yaml` 并使用公共 `run_train`（`dltrain`），输入新格式资产（`weights` 为文件名）。
+均继承 `configs/postcalibrate.yaml` 并使用公共 `run_train`（`dltrain`），输入单文件 `.pt` 压缩资产。
 
 **当前限制：** `workflows/postcalibration/run.py`、`workflows/postcalibration/prepare_views.py`、
 `runners/postcalibrate.py` 及 `tests/test_postcalibration.py` 仍沿用旧版多资产依赖与旧版视图签名
@@ -132,19 +132,19 @@ DataModule 不打开 `test` split。
 
 ## 5. 配置与最小使用
 
-单次训练通过 `dltrain` 启动，传入源模型资产 `manifest.yaml`、数据版本目录及方法/预算覆盖项：
+单次训练通过 `dltrain` 启动，传入源模型资产 `asset.pt`、数据版本目录及方法/预算覆盖项：
 
 ```bash
 # 单次量化 LUT 后校准（data_physics，2 块电池，10% pair 标签）
 uv run --frozen dltrain --config-name=postcalibration/single_lut \
-  model.manifest_path=runs/ASSET/manifest.yaml \
+  model.asset_path=runs/ASSET/asset.pt \
   data.dataset_root=data/processed/hust_battery_v001 \
   data.train_battery_count=2 data.label_fraction=0.1 \
   task.method=data_physics
 
 # 单次量化 LUT 零标签物理锚点校准（physics_only）
 uv run --frozen dltrain --config-name=postcalibration/single_lut \
-  model.manifest_path=runs/ASSET/manifest.yaml \
+  model.asset_path=runs/ASSET/asset.pt \
   data.dataset_root=data/processed/hust_battery_v001 \
   data.train_battery_count=2 data.label_fraction=0.0 \
   task.method=physics_only task.anchor_soh=1.0 task.anchor_weight=1.0
@@ -152,13 +152,13 @@ uv run --frozen dltrain --config-name=postcalibration/single_lut \
 # 单次剪枝紧凑模型后校准
 uv run --frozen dltrain --config-name=postcalibration/single_pruned \
   calibration.model_type=compact \
-  model.manifest_path=runs/ASSET/manifest.yaml \
+  model.asset_path=runs/ASSET/asset.pt \
   data.dataset_root=data/processed/hust_battery_v001 \
   data.train_battery_count=2 data.label_fraction=0.1 \
   task.method=data_physics
 ```
 
-恢复训练使用原次训练 `run.ckpt_path`；checkpoint 核对源 manifest 摘要、数据视图和目标语义，改变数据或目标配置不能续跑。
+恢复训练使用原次训练 `run.ckpt_path`；checkpoint 核对数据视图和目标语义，改变数据或目标配置不能续跑（不再校验源资产 SHA-256）。
 
 ## 6. 多资产阶段的评价与产物设计
 

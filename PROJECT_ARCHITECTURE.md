@@ -121,7 +121,7 @@ Float/B4/B8/B16 LUT，再统一评价已落盘资产。M100 不剪枝，采样�
 只读 Train 的必要输入，每次保存一个最终资产；也可由 `dlrun` 的通用 `type: compress` job 调用。
 `workflows/compression/{run,stage}.py` 负责网格、资产索引、阶段级续跑及统一评价，
 只在网格完成后打开指定评价 split，不经 `run_experiment` 或 HPO。
-剪枝微调配方 `training/soh_pruned_pikan` 保留独立 `dltrain` 能力。
+剪枝微调与 LUT 后校准配方（`postcalibration/single_pruned`、`postcalibration/single_lut`）保留独立 `dltrain` 能力。
 研究 bundle 保存完整 DDMM 和自包含的模型配置/权重，量化表使用真实整数编码落盘；
 当前保存至 `runs/`，不自动导出 `record/`。论文归档及统一 record 资产索引仍为目标。
 具体协议、B16 数值边界、PyTorch 边界梯度和支持范围见
@@ -323,7 +323,7 @@ workflows/
 | `data/` | `soh_hust_pairs.yaml` 负责基础训练，`soh_postcalibration.yaml` 负责标签授权与双池训练 |
 | `model/` | 六种基础模型、紧凑 PIKAN、LUT PIKAN 与自包含资产加载（`soh_asset.yaml`）的接口适配 |
 | `task/` | SOH common/regression/physics 与 postcalibration 目标、优化及选择配置 |
-| `training/` | 六模型配方及 `soh_pruned_pikan`、`soh_lut_postcalibration`；后两者显式注入 model.manifest_path |
+| `training/` | 六模型基础训练配方（`soh_*`） |
 | `hpo/` | 已有 PINN/PIKAN 的 49 组损失权重网格，按验证 MSE 选参 |
 | `compression/` | `soh_pikan.yaml` 继承 `/compress`；一次转换的源 checkpoint 与单值 M/R/B、域和转换资源 |
 | `postcalibration/` | `soh_pikan`、`soh_few_battery` 与显式先验对照 `soh_physics_anchor`；声明资产、方法、训练电池数量/编号及选择 seed、标签比例、双池范围、级联及完整评价 |
@@ -439,8 +439,8 @@ record/artifacts/
 
 每个资产目录以 `manifest.yaml` 描述自身，按用途保存权重、模型配置、active-edge 图、
 LUT、域和量化编码等必要文件。文件格式由相应生产者与消费者共同定义，不要求所有资产采用相同布局。
-当前压缩 manifest 只含 `model` 和 `weights`，不含校验摘要或 provenance；
-下表是归档时应按需补齐的信息，不是现行压缩 manifest 的字段表。
+当前压缩资产直接以单个 `.pt` 文件保存容器配置、`solution_meta` 和完整 `state_dict`，不含校验摘要或 provenance；
+下表是归档时应按需补齐的信息，不是现行压缩资产的字段表。
 
 | 资产信息 | 用途 |
 | --- | --- |

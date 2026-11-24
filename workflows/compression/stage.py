@@ -110,7 +110,7 @@ def run_evaluation_stage(
 
     rows: list[dict[str, Any]] = []
     for item in models:
-        model, _ = load_model_asset(item["asset"], device=eval_cfg["device"])
+        model = load_model_asset(item["asset"], device=eval_cfg["device"])
         _, evaluated = evaluate_solution(
             model.solution_u,
             split_data["x1"],

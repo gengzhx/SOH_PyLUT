@@ -30,8 +30,8 @@
 | `src/soh_pylut/compression/quantization.py`           | 按目标共享 scale 的转换和 q-latent 投影                |
 | `src/soh_pylut/modeling/layers/{lut,quantization}.py` | 坐标映射、读取、舍入、STE、Q15 与整数 oracle 原语      |
 | `src/soh_pylut/modeling/lut_pikan.py`                 | Float/量化活动边网络、硬前向和逐层统计                 |
-| `src/soh_pylut/modeling/loading.py`                   | 显式完整权重与压缩资产模型加载，与恢复原训练分离       |
-| `src/soh_pylut/compression/{artifacts,cost}.py`       | 资产构造配置与权重读写、张量成本口径                   |
+| `src/soh_pylut/modeling/loading.py`                   | 显式完整权重初始化，与恢复原训练及压缩资产加载分离     |
+| `src/soh_pylut/compression/{artifacts,cost}.py`       | 单文件 `.pt` 压缩资产持久化/重建、张量成本口径         |
 | `src/soh_pylut/evaluation/compression.py`             | 复用 SOHRegressionMetric 的样本指标及数值诊断          |
 | `src/soh_pylut/runners/compress.py`                   | 读取训练快照，执行一次剪枝/采样/量化，保存最终资产；不评价 |
 | `workflows/compression/run.py`                        | CLI/Python 入口，串联网格转换与统一评价 |
@@ -39,8 +39,8 @@
 | `configs/compress.yaml`、`configs/compression/soh_pikan.yaml` | 一次转换的默认配置及具名配方 |
 | `configs/workflow/soh_compression.yaml`              | 阶段配置：源 checkpoint、M/R/B 网格、设备及评价角色 |
 | `configs/experiment/soh_compression.yaml`             | 另行声明的压缩 HPO job；目标配方尚缺，不是 workflow 的依赖 |
-| `configs/model/soh_asset.yaml`                        | 通过 `manifest_path` 直接重建自包含压缩资产的模型配置  |
-| `configs/training/soh_pruned_pikan.yaml`              | 已迁往后校准阶段，仍支持 `dltrain` 独立启动 |
+| `configs/model/soh_asset.yaml`                        | 通过 `asset_path` 直接重建自包含 `.pt` 压缩资产的模型配置 |
+| `configs/postcalibration/single_pruned.yaml`          | 独立剪枝微调/后校准配方，通过 `dltrain` 启动           |
 
 ```text
 训练 checkpoint + 该训练目录的 config.yaml
@@ -165,17 +165,16 @@ B4/B8 实际容器是 int8，B16 是 int16，B4 不宣称具有 nibble 存储节
 
 ```text
 config.yaml
-asset/manifest.yaml
-asset/weights.pt
+asset.pt
 compression_result.yaml
 ```
 
-成功结果包含 `status`、`run_dir` 与 `manifest`。进入转换主体后发生异常时，
+成功结果包含 `status`、`run_dir` 与 `asset`。进入转换主体后发生异常时，
 runner 尝试写入失败或中断结果，原异常继续传播；源 checkpoint 或快照读取失败可能没有运行目录。
-manifest 只有 `model` 构造配置和同目录的 `weights` 文件名；图、域和位宽由构造配置承载，
-不再写权重 SHA-256、数值契约、成本或来源摘要。当前 loader 按新格式严格加载模型权重，
-不校验摘要，也不兼容旧的结构化 `weights` 字段。资产目录可整体移动加载，不依赖源 checkpoint。
-权重包含完整 DDMM；紧凑/LUT 资产配置重建时冻结 DDMM。量化权重的 `q_latent` 键
+资产以单个 `.pt` 文件持久化，内含物理容器配置（`container_cfg`）、轻量解网络结构元信息
+（`solution_meta`）和完整 `state_dict`，不再保存 `manifest.yaml`、权重 SHA-256、数值契约、成本或来源摘要。
+资产文件可独立移动加载，不依赖源 checkpoint。
+权重包含完整 DDMM；紧凑/LUT 资产重建时冻结 DDMM。量化权重的 `q_latent` 键
 实际保存 int8/int16 hard codes，加载到 float32 参数，不保留小数 latent 或 optimizer。
 
 ### 网格与统一评价
@@ -199,7 +198,7 @@ runs/workflows/compression/<workflow.name>/<id>/
 
 转换完毕后，评价从源训练配置定位数据版本，仅读取 `evaluation.split`（默认 `val`）
 的 x1/y1。`evaluation.device`、`batch_size` 和 `oracle_samples` 控制评价执行，
-`max_pairs` 限制该 split 的 pair 前缀。每行记录标签、split、M/R/B、manifest、
+`max_pairs` 限制该 split 的 pair 前缀。每行记录标签、split、M/R/B、asset、
 MAE/MAPE/MSE/RMSE/count，以及可用的活动边数和部署张量字节数；SOH 和 MAPE 使用比例单位。
 底层 `evaluate_solution` 仍可计算逐层 clamp、饱和、溢出和整数 oracle 诊断，
 但 workflow 不保存这些诊断或逐样本预测，也不做父资产比较和自动选模。
@@ -230,7 +229,7 @@ uv run --frozen python workflows/compression/run.py \
 只做单次转换，可直接调用 `run_compress` 或定义 `type: compress` 实验 job。
 当前仓库的 `experiment/soh_compression` 已改指向压缩 HPO，不是该用法的可执行示例，
 见 [HPO 支持边界](../Module_Description/run_hpo.md#62-压缩搜索与-trial-剪枝边界)。
-独立剪枝微调仍可使用 `dltrain --config-name=training/soh_pruned_pikan model.manifest_path=...`，
+独立剪枝微调使用 `dltrain --config-name=postcalibration/single_pruned model.asset_path=...`，
 输入应是仅剪枝的紧凑资产，不是 Float/量化 LUT。
 
 Python 单次转换和加载：
@@ -246,12 +245,12 @@ cfg = to_plain_dict(compose_config("configs", config_name="compression/soh_pikan
     "limits.train_pairs=1024",
 ]))
 result = run_compress(cfg)
-model, manifest = load_model_asset(result["manifest"], device="cpu")
+model = load_model_asset(result["asset"], device="cpu")
 ```
 
 ## 7. 已执行验证与限制
 
-压缩组件和工作流单独运行通过 32 项 CPU 测试：
+压缩组件和工作流单独运行通过 31 项 CPU 测试：
 
 ```bash
 uv run --frozen pytest -q src/soh_pylut/tests/test_compression.py src/soh_pylut/tests/test_compression_workflow.py
