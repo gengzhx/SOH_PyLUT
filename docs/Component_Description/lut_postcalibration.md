@@ -8,14 +8,12 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 不修改活动图、LUT 域、scale 或硬前向契约，不重新划分原 Train/Val/Test。
 
 [Compression](model_compression.md) 的包内 runner 只做单次剪枝、采样和量化。
-独立剪枝微调 `training/soh_pruned_pikan` 和量化校准 `training/soh_lut_postcalibration`
-仍使用公共 `run_train`，应输入新格式资产（`weights` 为文件名）。
+单次剪枝微调（`postcalibration/single_pruned`）与单次量化校准（`postcalibration/single_lut`）
+均继承 `configs/postcalibrate.yaml` 并使用公共 `run_train`（`dltrain`），输入新格式资产（`weights` 为文件名）。
 
-**当前限制：** `workflows/postcalibration/run.py` 和 `run_postcalibration` 导入时仍依赖
-已移除的 `compression.artifacts.state_hash`，当前无法启动，包括 `--validate-only`。
-即使越过导入，阶段 runner 仍按旧 manifest 的 `weights.sha256` 和旧资产写入签名消费，
-级联也仍传入 `source.manifest_path` / `compression.stage=lut` 并读取旧 `members` 结果。
-下文保留多资产调度、级联和阶段内产物的设计，不代表这些路径已适配当前压缩接口。
+**当前限制：** `workflows/postcalibration/run.py`、`workflows/postcalibration/prepare_views.py`、
+`runners/postcalibrate.py` 及 `tests/test_postcalibration.py` 仍沿用旧版多资产依赖与旧版视图签名
+（如 `state_hash`、`method`/`label_unit`/`physics_scope` 等参数），当前尚未适配本次简化接口，无法直接运行。
 
 参考行为与许可边界见 [参考索引](../../reference_code/INDEX.md)；不导入参考包、
 复制其 epoch 引擎或把历史精度作为验收阈值。
@@ -24,18 +22,18 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/soh_pylut/data/views.py` | 精确训练电池选择、电池/循环标签授权、双池范围、固定早期锚点及身份摘要 |
-| `src/soh_pylut/data/postcalibration.py` | Train/Val 双池 DataModule、循环取样与 worker epoch 传递 |
-| `src/soh_pylut/tasks/postcalibration_task.py` | 监督/PDE/锚点/可选单调损失、单优化器、裁剪、投影与选模 |
-| `src/soh_pylut/runners/postcalibrate.py` | 多资产校准、可选级联、来源关联、冻结及统一评价 |
+| `src/soh_pylut/data/views.py` | 电池数量选择、按 pair 比例嵌套抽样、物理池与早期物理锚点提取 |
+| `src/soh_pylut/data/postcalibration.py` | Train/Val 统一多池 DataModule（对齐 `soh_postcalibration.yaml`）、循环取样与 worker epoch 传递 |
+| `src/soh_pylut/tasks/postcalibration_task.py` | 无 mask 双端点监督/PDE/锚点/可选单调损失、单优化器、裁剪、投影与选模 |
+| `src/soh_pylut/runners/postcalibrate.py` | 多资产校准、可选级联、来源关联、冻结及统一评价（未适配当前接口） |
 | `src/soh_pylut/evaluation/postcalibration.py` | 完整回归、轨迹、拐点、成本与校准前后对比 |
-| `workflows/postcalibration/run.py` | 多资产阶段入口，当前因旧资产依赖无法启动 |
-| `workflows/postcalibration/prepare_views.py` | 使用正式数据视图函数预先导出预算摘要，不训练 |
-| `configs/postcalibration/soh_pikan.yaml` | 继承 `postcalibrate.yaml` 的具名阶段方案 |
-| `configs/postcalibration/soh_few_battery.yaml` | 1/2/3 块训练电池的严格少电池方案 |
-| `configs/postcalibration/soh_physics_anchor.yaml` | 未校准、纯 PDE、PDE＋物理锚点的零标签对照方案 |
-| `configs/workflow/soh_postcalibration.yaml` | 后校准阶段引用声明，当前入口尚不解析 `calibrate` 节点 |
-| `configs/training/soh_{pruned_pikan,lut_postcalibration}.yaml` | 可通过 `dltrain` 独立启动的训练配方 |
+| `workflows/postcalibration/run.py` | 多资产阶段入口（未适配当前接口） |
+| `workflows/postcalibration/prepare_views.py` | 独立导出预算摘要脚本（未适配新版 `read_calibration_view` 签名） |
+| `configs/postcalibrate.yaml` | 单次后校准公共主配置（继承 `/train`） |
+| `configs/data/soh_postcalibration.yaml` | `SOHCalibrationDataModule` 参数配置 |
+| `configs/task/soh_postcalibration.yaml` | `SOHPostCalibrationTask` 参数与优化器调度配置 |
+| `configs/postcalibration/single_{pruned,lut}.yaml` | 可通过 `dltrain` 启动的单次剪枝/量化后校准配方 |
+| `configs/postcalibration/soh_{pikan,few_battery,physics_anchor}.yaml` | 保留的旧多资产阶段方案（未适配当前接口） |
 
 ```text
 明确源资产 + 固定 Train/Val
@@ -50,19 +48,16 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 
 ## 3. 方法和优化
 
-| 方法名 | 监督池 | 物理池 | 训练目标 |
-| --- | --- | --- | --- |
-| `none` | 无 | 无 | 引用原始资产，不启动零 epoch 训练 |
-| `data_only` | 授权标签 | 不使用 | 双端点 MSE |
-| `data_physics` | 选定训练电池内的授权标签 | 选定电池，或显式使用完整 Train | 监督 + alpha·PDE + 配方指定的 beta·单调项 |
-| `physics_only` | 不读取 | 选定电池，或显式使用完整 Train | PDE，不包含标签引导单调项 |
-| `physics_anchor` | 不读取 | 与纯物理方法相同；从全物理池取固定锚点 | PDE + anchor_weight·锚点 MSE |
+| 方法名 | 监督池 (`data`) | 物理池 (`physics`) | 锚点池 (`anchor`) | 训练与验证目标 |
+| --- | --- | --- | --- | --- |
+| `data_only` | 按 `label_fraction` 抽取的 pair | 不消费 | 不消费 | 双端点 MSE |
+| `data_physics` | 按 `label_fraction` 抽取的 pair | 选定训练电池全部输入 | 不消费 | 监督 + `alpha`·PDE + `beta`·单调项 |
+| `physics_only` | 不消费（允许 `label_fraction=0`） | 选定训练电池全部输入 | 每电池最早 `x1` | PDE + `anchor_weight`·锚点 MSE |
 
-阶段为每个输入始终保留一个未校准参考。方法矩阵仅为正标签比例展开两个监督方法，
-在比例列表含零时展开已请求的 `physics_only` 和 `physics_anchor`；
-不为无效的 Data-only/零标签组合伪造训练。
-独立 `dltrain` 的监督方法必须有正标签预算，两个零标签物理方法必须显式设置零预算。
-默认方法列表保持原样，不自动加入锚点方法；通过上述具名方案或 `calibration.methods` 显式启用。
+DataModule 与 `task.method` 解耦，统一物化 `physics`、`anchor` 及（当 `label_fraction > 0` 或 `val` 阶段时）`data` 池，
+由 `SOHPostCalibrationTask` 根据 `method` 按需取用。`physics_only` 默认包含早期物理锚点项
+（将 `task.anchor_weight` 设为 `0.0` 即退化为无锚点纯 PDE）；`data_only` 与 `data_physics` 要求 `label_fraction > 0`
+（否则在 `_loss` 中抛出 `ValueError`）。
 
 物理项复用 `physics_outputs`，冻结 DDMM 参数但保留对其输入的自动微分：
 
@@ -70,14 +65,10 @@ $$u=S(h,t),\qquad f=\partial_tu-F([h,t,u,\nabla_hu])$$
 $$L_{\mathrm{PDE}}=\tfrac12\operatorname{mean}(f_1^2)+\tfrac12\operatorname{mean}(f_2^2)$$
 
 原剪枝 `pruning_reference` 配方保留监督/PDE/标签差引导单调项、验证 x1 MSE、
-剪枝专用 epoch-1 LR 和不裁剪梯度的行为。全标签且两池范围一致时共用 pair 顺序，尾批不补齐；
-若显式使用更大的完整 Train 物理池，则采用双池循环取样，不能把物理池误截成监督池。
-将少标签、纯 Physics-only 和带锚点物理方法用于紧凑模型是本项目扩展，
-不宣称参考已有相同实验。
-
-量化 `recovery` 配方不包含单调项，按方法自身验证目标选模；Data-only 为监督损失，
-纯 Physics-only 为 PDE，带锚点方法为 PDE + anchor_weight·锚点 MSE，
-联合方法为监督 + alpha·PDE。各方法的 loss 不能跨方法直接排名。
+剪枝专用 epoch-1 LR 和不裁剪梯度的行为。
+量化 `recovery` 配方不包含单调项，按方法自身验证目标选模；`data_only` 为监督损失，
+`physics_only` 为 `PDE + anchor_weight·锚点 MSE`，
+`data_physics` 为 `监督 + alpha·PDE`。各方法的 loss 不能跨方法直接排名。
 Adam、warmup/cosine、裁剪与预算来自配方，参数实际取值以配置为准。
 `build_postcalibration_lr` 复用参考 epoch-1 索引：前两轮采用 warmup 起点，
 不直接套用基础训练的原生 LinearLR 时间索引。
@@ -93,24 +84,19 @@ Adam、warmup/cosine、裁剪与预算来自配方，参数实际取值以配置
 
 ### 3.1 SOH 物理锚点
 
-`physics_anchor` 对齐参考 S04 的按角色物理视图锚点，不采用后来固定 Train 锚点的协议：
-对当前完整授权物理池中的每块电池，按 `cycle_index1` 选最早的 `x1`；
-并列时保留源池首个 pair。选择只依赖输入和身份，不依赖标签或预测值。
+`physics_only` 对当前完整物理池中的每块电池，按 `cycle_index1` 选最早的 `x1`（并列时保留源池首个 pair）：
 
 $$a_b=\underset{i:\,\mathrm{battery}(i)=b}{\arg\min}\;c_{i,1},\qquad L_{\mathrm{anchor}}=\frac{1}{|\mathcal B|}\sum_{b\in\mathcal B}\bigl(S(x_{a_b,1})-s_\star\bigr)^2$$
-$$L_{\mathrm{physics\_anchor}}=L_{\mathrm{PDE}}+\lambda_{\mathrm{anchor}}L_{\mathrm{anchor}}$$
+$$L_{\mathrm{physics\_only}}=L_{\mathrm{PDE}}+\lambda_{\mathrm{anchor}}L_{\mathrm{anchor}}$$
 
 `task.anchor_soh` 对应比例单位的 $s_\star$，`task.anchor_weight` 对应
-$\lambda_{\mathrm{anchor}}$；二者默认均为 1，复现参考的直接相加目标。
-这两个配置只对 `physics_anchor` 生效；PDE 不乘 `alpha`，不包含标签引导单调项。
-纯 `physics_only` 仍严格只优化 PDE，不计算或选取锚点。
+$\lambda_{\mathrm{anchor}}$；二者默认均为 `1.0`（设 `anchor_weight=0.0` 可关闭锚点）。
+这两个配置只对 `physics_only` 生效。
 
 - Train 在每一步对同一组全池锚点求电池等权 MSE，不在随机 minibatch 中重新挑“最早”点，
   不按轨迹长短加权，也不把锚点作为额外取样池增加优化步数。
-- `physics_scope=selected` 时锚点仅来自选定训练电池；`all_train` 时来自完整 Train 物理池。
-- Val 使用完整原 Val 自身的早期锚点，与 Train 电池选择独立。每轮验证计算一次全体锚点，
+- Val 使用完整原 Val 自身的早期锚点，与 Train 电池选择独立。每轮验证仅在 `step == 0` 计算一次全体锚点，
   与完整物理池按 pair 汇总的 PDE 相加，按 `val_objective` 选模。
-- `train/anchor_loss` 和 `val_anchor_loss` 记录未乘权重的锚点 MSE；总目标另行记录。
 
 这是“最早可用点接近满健康”的 **SOH 边界先验**，不是另一条 PDE，也不是测量标签。
 因此只能称“零观测校准标签＋额外先验”，不能称完全没有监督信息。
@@ -122,123 +108,57 @@ $\lambda_{\mathrm{anchor}}$；二者默认均为 1，复现参考的直接相加
 数据来自已有 pair NPZ，要求 `battery_index`，形状及预处理见
 [SOH 数据](soh_data.md)。不接受缺失电池身份时静默跳过拐点评价。
 
-### 4.1 训练电池范围与物理池
+### 4.1 训练电池范围与统一多池契约
 
-电池可用范围与标签预算是两个独立维度：先从原 Train 选出可用电池，再在其内部选择标签。
-不移动样本、不重划分数据、不重新拟合归一化参数。
-
-独立训练的 `data` 配置：
+`SOHCalibrationDataModule` 参数直接对应 `configs/data/soh_postcalibration.yaml`：
 
 | 参数 | 语义 |
 | --- | --- |
-| `train_battery_count` | 精确选择几块 Train 电池；null 表示不按数量限制 |
-| `train_battery_indices` | 显式指定 Train split 内的 `battery_index` 列表；与 count 互斥 |
-| `battery_selection_seed` | 数量模式的固定电池排名 seed，独立于标签 view_seed 和训练 run.seed |
-| `physics_scope=selected` | 默认；监督池和物理池都限制在选定训练电池内 |
-| `physics_scope=all_train` | 少标签对照；监督池仍受限，但物理池显式使用完整 Train |
+| `dataset_root` | 已构建的数据版本目录（只读 `train/train.npz` 与 `val/val.npz`） |
+| `train_battery_count` | 精确选择几块 Train 电池；`null` 表示使用全部 Train 电池 |
+| `label_fraction` | 选定电池内按 pair 比例抽取的监督样本比例（`0.0` 时不生成 Train `data` 池） |
+| `seed` | 固定电池排名、pair 抽样与 batch 采样的随机种子（配置绑定 `${run.seed}`） |
+| `dataloader` | `num_workers`、`pin_memory` 及 `train`/`val` 各自 `batch_size` |
 
-count 与 indices 均为空时使用完整 Train，保持原有训练池行为。数量模式按固定排名取前缀，
-使同一选择 seed 下的 1/2/3 块嵌套；超出可用数量、无效编号、重复编号或同时指定两种选择会报错，
-不静默裁剪。indices 不是原始 CSV 电池名称，也不能跨数据版本或跨 split 使用。
+电池选择与 pair 抽样均采用基于 SHA256 哈希排名的确定性前缀，保证同一 `seed` 下不同 `train_battery_count`
+与不同 `label_fraction` 构成嵌套子集。选定 Train 电池后：
+- `physics` 池包含选定电池的全部无标签输入（`x1`, `x2`, `cycle_index1`, `cycle_index2`, `battery_index`）；
+- `anchor` 池为 `physics` 池内每块电池 `cycle_index1` 最早的样本（`x1`, `battery_index`, `cycle_index1`）；
+- `data` 池按 `label_fraction` 抽取完整 pair（含 `y1`, `y2`，**不使用 `mask1`/`mask2`**）。
 
-严格少电池实验使用 `selected`，例如只选两块电池时，所有训练监督和 PDE batch 都来自这两块。
-其中标签仍可以只开放部分循环。物理池可以包含监督池对应的输入，不要求互斥。
-两个零标签物理方法也可独立限制训练电池范围，同时仍不读取标签。
-
-限制仅作用于 Train。原 Val 不采用 Train 的电池编号或数量筛选；
-原 Test 在冻结后完整评价。已有资产预训练、剪枝重要性及可选重采样域采集仍遵循上游 Compression
-协议，不据此宣称整条模型生成链只访问了这几块电池。
-
-### 4.2 标签和验证权限
-
-- `label_unit=battery`：在当前可用电池的固定排名中取 ceil 比例前缀，对齐参考标签预算单位。
-- `label_unit=cycle`：按 `(battery_index, cycle_index)` 合并双端点后取固定排名前缀。
-- 固定 `view_seed` 产生嵌套预算，不用标签数值选样；Train 标签比例的分母是选定电池集合，
-  Val 标签比例的分母仍是原 Val，身份不跨 split 使用。
-- 报告请求比例、实际单位比例、唯一标签数和 pair 数；ceil 可能使小数据上的实际比例偏大。
-- 监督 batch 包含 x1/x2、y1/y2、mask1/mask2，未授权端点填零并排除；单调项仅使用两个端点均授权的 pair。
-- 监督项分别计算有授权标签端点的 MSE，再对非空端点等权平均；验证按完整池的各端点分母汇总，
-  不平均 batch 均值。仅一端有授权标签时不额外乘一半。
-- 物理 batch 仅有输入和身份，不构造 y。物理池可以包含监督池对应的输入，不要求两池互斥。
-- 带锚点方法另有 `anchor` batch：`x1[A,17]` 为 float32，
-  `battery_index[A]`、`cycle_index1[A]` 为 int64，$A$ 是当前物理池电池数。
-  其中没有 y 或标签 mask；固定 SOH 目标只由 Task 配置提供。
-
-量化恢复训练按较大池长度确定每轮步数，小池按参考循环规则取样；这种训练会重复暴露少标签样本，
-不等于增加标签预算。验证独立遍历两池，不重复小池样本。
-
-`validation_label_fraction=null` 默认对有标签方法使用完整原 Val，对两个物理零标签方法使用零标签原 Val；
-必要时可显式设置验证标签比例，仍独立于训练电池筛选并记录实际预算。
-零标签方法的 Train/Val 均不索引 NPZ 的 y 键，也不在训练期间计算标签回归指标。
-非零视图准备需要读取源 split 的整块 y 数组，但只将授权元素复制给训练；
-原 NPZ 的输入也按 split 解压后过滤，不宣称准备过程从未读取集合外的数组字节或未授权标签。
-监督 batch 的未授权真实值不会暴露给模型。摘要中的文件哈希也会读取 NPZ 原始文件字节。
-
-训练 DataModule 不打开 Test。多资产阶段的设计是在全部资产冻结后才进行完整 Val/Test 标签评价，结果不反馈选模。
-“零标签”仅指当前校准步骤，不涵盖基础模型或上游剪枝微调。
-有标签方法默认使用完整 Val 选模，因此标签比例应称“训练标签预算”，验证标签数量单独报告。
-视图清单升级为 v2；源身份、训练电池或物理池范围变化不能作为原 checkpoint 的同一训练续跑，
-旧 v1 视图 checkpoint 也不会被静默当作新协议恢复。
-锚点方法在 v2 清单中增加可选 `physical_anchor`，记录策略、数量、电池编号、循环坐标、
-输入摘要和“配置先验而非观测标签”的来源。checkpoint 另外核对锚点目标和权重；
-改变方法、锚点输入/策略或先验参数都不能作为原训练续跑，其他方法的目标身份保持不变。
+限制仅作用于 Train；Val 始终保留全量原 Val 电池与全量 pair。训练时以较大池长度定每轮步数，
+较小池循环补齐；验证时各自独立顺序遍历，不重复统计小池样本，且 `physics_only` 验证不消费 `data` 池。
+DataModule 不打开 `test` split。
 
 ## 5. 配置与最小使用
 
-独立 `dltrain` 输入为明确的资产清单，例中的路径需替换为实际文件。
-剪枝微调输入为连续紧凑资产（压缩时令 R/B 为 `null`），量化校准输入为 B4/B8/B16 资产。
-独立训练用 `data`、`task` 与训练配方覆盖项控制预算和方法。
-
-多资产阶段配置设计将 `calibration.train_battery_counts` 与 `battery_selection_seeds` 展开为电池选择矩阵，
-再组合方法、标签比例和训练 seed。也可用 `calibration.train_battery_indices` 指定固定集合，
-此时 counts 必须保留 `[null]`。全部电池/显式编号不依赖选择 seed，不因此重复展开相同实验。
-不同选择 seed 不保证产生不同集合，应核对实际编号；不同电池选择分组统计，不冒充独立训练 seed。
-
-仅训练指定电池，并使用这些电池内 10% 的循环标签：
+单次训练通过 `dltrain` 启动，传入源模型资产 `manifest.yaml`、数据版本目录及方法/预算覆盖项：
 
 ```bash
-uv run --frozen dltrain --config-name=training/soh_lut_postcalibration \
+# 单次量化 LUT 后校准（data_physics，2 块电池，10% pair 标签）
+uv run --frozen dltrain --config-name=postcalibration/single_lut \
   model.manifest_path=runs/ASSET/manifest.yaml \
-  'data.train_battery_indices=[0,2]' data.physics_scope=selected \
-  data.label_unit=cycle data.label_fraction=0.1
+  data.dataset_root=data/processed/hust_battery_v001 \
+  data.train_battery_count=2 data.label_fraction=0.1 \
+  task.method=data_physics
+
+# 单次量化 LUT 零标签物理锚点校准（physics_only）
+uv run --frozen dltrain --config-name=postcalibration/single_lut \
+  model.manifest_path=runs/ASSET/manifest.yaml \
+  data.dataset_root=data/processed/hust_battery_v001 \
+  data.train_battery_count=2 data.label_fraction=0.0 \
+  task.method=physics_only task.anchor_soh=1.0 task.anchor_weight=1.0
+
+# 单次剪枝紧凑模型后校准
+uv run --frozen dltrain --config-name=postcalibration/single_pruned \
+  calibration.model_type=compact \
+  model.manifest_path=runs/ASSET/manifest.yaml \
+  data.dataset_root=data/processed/hust_battery_v001 \
+  data.train_battery_count=2 data.label_fraction=0.1 \
+  task.method=data_physics
 ```
 
-若需要“少标签但完整 Train 无标签输入”的对照，明确改为 `data.physics_scope=all_train`，
-阶段入口对应 `calibration.physics_scope=all_train`。单次配方也可用 `data.train_battery_count=2`
-配合 `data.battery_selection_seed` 选电池；两种入口使用相同选择函数。
-
-多资产方案仍保存在 `configs/postcalibration/`，当前不是可执行示例。
-可用 `workflows/postcalibration/prepare_views.py` 独立导出 Train/Val 预算摘要；
-它不导入阶段 runner，也不训练。
-
-独立零标签量化训练：
-
-```bash
-uv run --frozen dltrain --config-name=training/soh_lut_postcalibration \
-  model.manifest_path=runs/ASSET/manifest.yaml \
-  task.method=physics_only data.label_fraction=0
-```
-
-独立 Physics-only＋物理锚点训练：
-
-```bash
-uv run --frozen dltrain --config-name=training/soh_lut_postcalibration \
-  model.manifest_path=runs/ASSET/manifest.yaml \
-  task.method=physics_anchor data.label_fraction=0 \
-  task.anchor_soh=1.0 task.anchor_weight=1.0
-```
-
-独立剪枝微调仍使用 `training/soh_pruned_pikan`。若手动将其改为任一零标签物理方法，
-须同时设置 `task.beta=0 task.profile=recovery task.monitor=val_objective`；
-恢复训练使用原次训练 `run.ckpt_path`，不改用校准后资产作为原源；
-checkpoint 核对源 manifest 的摘要、数据视图和目标语义。新 manifest 不含权重摘要，
-仅核对 manifest 不能发现同名权重文件被替换。改变标签预算需要新训练。
-
-旧级联设计用 `cascade.enabled=true` 为每个紧凑父状态重新转换，再做 LUT 后校准；
-当前尚未适配单次 checkpoint 压缩接口。
-通过 `cascade.overrides` 限制 R/B 及转换资源。子过程不执行最终评价，父阶段在全部后代冻结后统一评价。
-对于已校准且显式限制了训练电池的紧凑父模型，其 LUT 后代沿用同一实际电池集合，不重新扩大范围。
-这个选项会扩大训练矩阵，必须显式控制预算；不会自动沿用校准前的旧 LUT。
+恢复训练使用原次训练 `run.ckpt_path`；checkpoint 核对源 manifest 摘要、数据视图和目标语义，改变数据或目标配置不能续跑。
 
 ## 6. 多资产阶段的评价与产物设计
 
@@ -277,26 +197,10 @@ runs/postcalibration/<name>/<id>/
 
 ## 7. 验证与限制
 
-`src/soh_pylut/tests/test_postcalibration.py` 保留 CPU fixture，当前因缺少 `state_hash`
-在收集阶段报 `ImportError`，下列既有测试覆盖不代表已在新压缩接口上通过：
-嵌套预算、端点去重、未授权标签排除、零标签 NPZ 访问封锁、两池循环、
-精确/显式电池选择、不同数量/选择 seed 矩阵、真实 batch 双池隔离、原 Val/Test 不变、
-完整 Train 物理池对照、级联电池集合继承及 prepare_views 入口一致性、
-原剪枝损失对照、三位宽 PDE 梯度、Data-only 不计算物理、完整参考 LR 轨迹与状态恢复、
-多 worker epoch 顺序、标准 epoch 边界续训与源身份核对、
-冻结 DDMM/域/scale、整数资产、完整回归与拐点输出、冻结后 Test、未剪枝模型跳过和级联重新采样。
-锚点覆盖每电池最早当前端点与并列规则、电池等权损失及梯度、
-固定全池锚点每步使用而验证只统计一次、不同 batch_size 下完整验证目标一致、
-三位宽与紧凑模型训练、两个零标签方法的标签访问封锁、严格子集/完整 Train 物理池、
-原 Val 独立、级联锚点范围继承、先验参数变更拒绝续训和资产/CSV 元数据。
-新压缩资产到独立剪枝微调的 CPU 闭环由
-`test_compression_workflow.py::test_pruned_finetuning_runs_standalone_via_dltrain` 验证通过；
-另用 CPU fixture 验证了单次压缩 job 的 B4 资产可启动独立 LUT 校准并保存最佳 checkpoint。
-这两项均不覆盖多资产或级联入口。验证当前阶段入口阻塞的命令：
-
-```bash
-uv run --frozen pytest -q src/soh_pylut/tests/test_postcalibration.py
-```
-
-工程闭环不保证精度改善。真实 HUST 正式预算、多 seed 结果、跨数据集迁移、
-物理锚点先验的实际有效性、Float 表训练、scale 联合 QAT、硬件部署及统计显著性不属于已验证能力。
+- **本次已验证**：
+  - `postcalibration/single_lut` 与 `postcalibration/single_pruned` 的 Hydra 配置组合及 `SOHCalibrationDataModule` 实例化。
+  - 在临时合成 `.npz` 数据集上，`SOHCalibrationDataModule` 对 `label_fraction=0.0` 返回 `['physics', 'anchor']`，对 `label_fraction=0.5` 返回 `['physics', 'data', 'anchor']` 且不含 `mask1`/`mask2`。
+  - `SOHPostCalibrationTask` 在 `CompactKAN` 上对 `data_only`、`data_physics`、`physics_only` 三种模式的 `_loss`、`validation_step` 和 `on_validation_epoch_end` 可正常运行。
+- **未适配与已知限制**：
+  - `src/soh_pylut/tests/test_postcalibration.py`、`src/soh_pylut/runners/postcalibrate.py` 与 `workflows/postcalibration/{run,prepare_views}.py` 仍依赖已移除的旧压缩/旧视图接口，尚未适配本次简化。
+  - 真实 HUST 正式预算下的完整训练、多 seed 精度恢复、硬件部署及统计显著性均未在本轮验证。
