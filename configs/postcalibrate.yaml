@@ -1,32 +1,34 @@
+# @package _global_
+defaults:
+  - /train
+  - override /model: soh_asset
+  - override /data: soh_postcalibration
+  - override /task: soh_postcalibration
+  - override /callbacks:
+      - soh_postcalibration
+  - _self_
+
 run:
-  path: runs/postcalibration
-  experiment: soh_recovery
-  ckpt_path: null
-data:
-  dataset_root: data/processed/hust_battery_v001
-# 每项必须显式声明 id 和 manifest_path；不搜索“最新模型”。
-sources: []
+  path: ${run.work_dir}/runs/postcalibration
+  seed: 0
+
 calibration:
-  methods: [none, data_only, data_physics, physics_only]
-  label_fractions: [0.0, 0.1, 1.0]
-  label_unit: battery
-  view_seed: 0
-  seeds: [0]
-  train_battery_counts: [null]
-  train_battery_indices: null
-  battery_selection_seeds: [0]
-  physics_scope: selected
-  skip_unpruned_compact: true
-training:
-  compact_config: training/soh_pruned_pikan
-  lut_config: training/soh_lut_postcalibration
-  overrides: []
-evaluation:
-  splits: [val, test]
-  device: cpu
-  batch_size: 512
-  oracle_samples: 64
-cascade:
-  enabled: false
-  compression_config: compression/soh_pikan
-  overrides: []
+  model_type: ???        # 由 single_pruned / single_lut 声明
+
+model:
+  manifest_path: ???     # 源模型资产的 manifest.yaml，不是裸 weights.pt
+
+data:
+  dataset_root: ???      # 已构建的 SOH 数据版本
+  train_battery_count: ???
+  label_fraction: ???    # 0.1 表示 10%
+
+
+task:
+  method: ???            # physics_only / data_only / data_physics
+
+trainer:
+  inference_mode: false  # 物理损失在 Val 也需要对输入求导
+
+execution:
+  post_fit_test: false

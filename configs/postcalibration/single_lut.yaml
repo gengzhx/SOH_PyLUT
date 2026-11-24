@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - /postcalibrate
+  - _self_
+
+run:
+  experiment: single_lut
+
+calibration:
+  model_type: quantized_lut
+
+model:
+  manifest_path: ???    # 压缩输出的 asset/manifest.yaml
+
+data:
+  dataset_root: ???     # 已构建的数据版本目录，不从模型路径推断
+  train_battery_count: 2
+  label_fraction: 0.1   # 0.1 表示 10%

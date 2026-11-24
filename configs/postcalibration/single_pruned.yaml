@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - /postcalibrate
+  - _self_
+
+run:
+  experiment: single_pruned
+
+calibration:
+  model_type: ???        # 剪枝紧凑模型类型
+
+model:
+  manifest_path: ???     # 剪枝输出的 asset/manifest.yaml
+
+data:
+  dataset_root: ???      # 已构建的 SOH 数据版本
+  train_battery_count: ???
+  label_fraction: ???    # 0.1 表示 10%

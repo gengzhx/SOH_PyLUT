@@ -14,30 +14,19 @@ from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.tasks.losses import physics_outputs
 
-
 def calibration_data_loss(solution, batch):
-    """双端点授权 MSE；两端均有标签时严格采用各一半的均值。"""
-    current = solution(batch["x1"])
-    following = solution(batch["x2"])
-    terms = [
-        (prediction[batch[f"mask{end}"]] - batch[f"y{end}"][batch[f"mask{end}"]]).square().mean()
-        for end, prediction in ((1, current), (2, following))
-        if bool(batch[f"mask{end}"].any())
-    ]
-    loss = torch.stack(terms).mean()
-    both = batch["mask1"] & batch["mask2"]
-    monotonic = torch.relu(
-        (following[both] - current[both]) * (batch["y1"][both] - batch["y2"][both])
-    ).sum()
+    """双端点监督 MSE 与单调损失（无 mask）。"""
+    pred1 = solution(batch["x1"])
+    pred2 = solution(batch["x2"])
+    err1 = (pred1 - batch["y1"]).square()
+    err2 = (pred2 - batch["y2"]).square()
+    loss = 0.5 * (err1.mean() + err2.mean())
+    monotonic = torch.relu((pred2 - pred1) * (batch["y1"] - batch["y2"])).sum()
     statistics = [
-        (
-            (prediction[batch[f"mask{end}"]] - batch[f"y{end}"][batch[f"mask{end}"]]).square().sum(),
-            int(batch[f"mask{end}"].sum()),
-        )
-        for end, prediction in ((1, current), (2, following))
+        (err1.sum(), len(batch["y1"])),
+        (err2.sum(), len(batch["y2"])),
     ]
-    return loss, monotonic, current, statistics
-
+    return loss, monotonic, pred1, statistics
 
 def calibration_physics_loss(solution, dynamics, batch, *, create_graph=True):
     """冻结 DDMM 的双端点 PDE 残差；输入导数保留到解网络的计算图。"""
@@ -75,13 +64,13 @@ class SOHPostCalibrationTask(LightningModule):
             isinstance(solution, LUTKAN) and solution.bitwidth in (4, 8, 16)
         ):
             raise ValueError("postcalibration trains compact models or B4/B8/B16 LUTs, not Float tables")
-        if method not in ("data_only", "data_physics", "physics_only", "physics_anchor"):
+        if method not in ("data_only", "data_physics", "physics_only"):
             raise ValueError(f"unsupported training method: {method}")
         if profile not in ("recovery", "pruning_reference"):
             raise ValueError(f"unknown calibration profile: {profile}")
         if profile == "pruning_reference" and not isinstance(solution, CompactKAN):
             raise ValueError("pruning_reference requires a compact model")
-        if method in ("physics_only", "physics_anchor") and beta:
+        if method == "physics_only" and beta:
             raise ValueError("label-guided monotonic loss is not authorized for zero-label methods")
         self.model = model
         self.method, self.profile, self.monitor = method, profile, monitor
@@ -99,8 +88,6 @@ class SOHPostCalibrationTask(LightningModule):
     def on_fit_start(self):
         """保存授权来源，并禁止在改变数据或预算后冒充原训练恢复。"""
         data = self.trainer.datamodule
-        if data.method != self.method:
-            raise ValueError("Task and DataModule calibration methods differ")
         if self._restored_views is not None and self._restored_views != data.manifests:
             raise ValueError("checkpoint data views differ from the requested calibration")
         data.export_views(Path(self.trainer.default_root_dir) / "data_views")
@@ -112,27 +99,26 @@ class SOHPostCalibrationTask(LightningModule):
 
     def _loss(self, batch):
         zero = next(self.model.solution_u.parameters()).new_zeros(())
-        data = physics = monotonic = zero
+        data = physics = monotonic = anchor = zero
         current = None
-        if "data" in batch:
+        if self.method in ("data_only", "data_physics"):
+            if "data" not in batch:
+                raise ValueError(f"{self.method} requires label_fraction > 0")
             data, monotonic, current, _ = calibration_data_loss(self.model.solution_u, batch["data"])
-        if "physics" in batch:
+        if self.method in ("data_physics", "physics_only"):
             physics = calibration_physics_loss(
                 self.model.solution_u, self.model.dynamical_F, batch["physics"],
             )
-        terms = {"data": data, "physics": physics, "monotonic": monotonic}
-        if self.method == "physics_anchor":
+        if self.method == "physics_only":
             anchor = calibration_anchor_loss(
                 self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
             )
-            terms["anchor"] = anchor
             total = physics + self.anchor_weight * anchor
-        elif self.method == "physics_only":
-            total = physics
         elif self.method == "data_only":
             total = data
         else:
             total = data + self.alpha * physics + self.beta * monotonic
+        terms = {"data": data, "physics": physics, "monotonic": monotonic, "anchor": anchor}
         return total, terms, current
 
     def training_step(self, batch, batch_idx):
@@ -157,26 +143,24 @@ class SOHPostCalibrationTask(LightningModule):
 
     def on_validation_epoch_start(self):
         self._validation = {
-            name: [0.0, 0] for name in ("endpoint1", "endpoint2", "physics")
+            name: [0.0, 0] for name in ("endpoint1", "endpoint2", "physics", "anchor")
         }
-        if self.method == "physics_anchor":
-            self._validation["anchor"] = [0.0, 0]
 
     def validation_step(self, batch, batch_idx):
         # 独立池可能长度不同，不能按共同 batch 数平均两个不同分母的目标。
-        if "data" in batch:
+        if self.method in ("data_only", "data_physics") and "data" in batch:
             _, _, _, statistics = calibration_data_loss(self.model.solution_u, batch["data"])
             for end, (total, count) in enumerate(statistics, start=1):
                 self._validation[f"endpoint{end}"][0] += total.detach()
                 self._validation[f"endpoint{end}"][1] += count
-        if "physics" in batch:
+        if self.method in ("data_physics", "physics_only") and "physics" in batch:
             loss = calibration_physics_loss(
                 self.model.solution_u, self.model.dynamical_F, batch["physics"], create_graph=False,
             )
             size = len(batch["physics"]["x1"])
             self._validation["physics"][0] += loss.detach() * size
             self._validation["physics"][1] += size
-        if self.method == "physics_anchor" and "anchor" in batch:
+        if self.method == "physics_only" and "anchor" in batch:
             loss = calibration_anchor_loss(
                 self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
             )
@@ -199,8 +183,7 @@ class SOHPostCalibrationTask(LightningModule):
         if self.monitor == "val/y/mse" and "endpoint1" not in values:
             raise ValueError("the selected validation view has no authorized x1 labels")
         objective = (
-            values["physics"] + self.anchor_weight * values["anchor"] if self.method == "physics_anchor"
-            else values["physics"] if self.method == "physics_only"
+            values["physics"] + self.anchor_weight * values["anchor"] if self.method == "physics_only"
             else values["data"] if self.method == "data_only"
             else values["data"] + self.alpha * values["physics"]
         )
@@ -225,7 +208,7 @@ class SOHPostCalibrationTask(LightningModule):
             "method": self.method, "profile": self.profile, "alpha": self.alpha,
             "beta": self.beta, "monitor": self.monitor,
         }
-        if self.method == "physics_anchor":
+        if self.method == "physics_only":
             objective.update({"anchor_soh": self.anchor_soh, "anchor_weight": self.anchor_weight})
         return objective
 

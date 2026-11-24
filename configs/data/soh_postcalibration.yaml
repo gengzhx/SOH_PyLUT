@@ -1,17 +1,17 @@
 _target_: soh_pylut.data.postcalibration.SOHCalibrationDataModule
+
+# 已构建的数据版本
 dataset_root: data/processed/hust_battery_v001
-method: ${task.method}
-profile: ${task.profile}
-label_unit: battery
+
+# 有标签任务使用的 Train 循环端点标签比例
+# 零标签任务自动忽略此项
 label_fraction: 1.0
-# null：有标签方法使用完整原 Val；两个零标签物理方法均不读取 Val 标签。
-validation_label_fraction: null
-view_seed: 0
+
+# Train 使用的电池数量；null 表示使用全部 Train 电池
 train_battery_count: null
-train_battery_indices: null
-battery_selection_seed: 0
-physics_scope: selected
-sampling_seed: ${run.seed}
+
+seed: ${run.seed}
+
 dataloader:
   num_workers: ${runtime.dataloader.num_workers}
   pin_memory: ${runtime.dataloader.pin_memory}

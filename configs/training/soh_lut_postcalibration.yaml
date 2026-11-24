@@ -1,6 +1,0 @@
-# @package _global_
-defaults:
-  - soh_postcalibration
-  - _self_
-run:
-  experiment: soh_lut_postcalibration
