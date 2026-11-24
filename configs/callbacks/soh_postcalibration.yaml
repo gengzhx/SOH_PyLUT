@@ -1,6 +1,6 @@
 model_checkpoint:
   _target_: lightning.pytorch.callbacks.ModelCheckpoint
-  monitor: ${task.monitor}
+  monitor: val_objective
   mode: min
   filename: best
   save_top_k: 1
@@ -8,7 +8,7 @@ model_checkpoint:
   auto_insert_metric_name: false
 early_stopping:
   _target_: lightning.pytorch.callbacks.EarlyStopping
-  monitor: ${task.monitor}
+  monitor: val_objective
   mode: min
   patience: 21
   min_delta: 0.0

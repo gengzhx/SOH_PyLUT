@@ -1,7 +1,6 @@
 """连续剪枝模型与量化 LUT 的后校准；训练循环由公共 Lightning runner 拥有。"""
 
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any
 
 import torch
@@ -10,12 +9,12 @@ from torch import nn
 from torch.optim import Optimizer
 
 from soh_pylut.compression.quantization import project_codes_
-from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.tasks.losses import physics_outputs
 
+
 def calibration_data_loss(solution, batch):
-    """双端点监督 MSE 与单调损失（无 mask）。"""
+    """双端点监督 MSE、单调损失与分端点误差统计。"""
     pred1 = solution(batch["x1"])
     pred2 = solution(batch["x2"])
     err1 = (pred1 - batch["y1"]).square()
@@ -26,7 +25,8 @@ def calibration_data_loss(solution, batch):
         (err1.sum(), len(batch["y1"])),
         (err2.sum(), len(batch["y2"])),
     ]
-    return loss, monotonic, pred1, statistics
+    return loss, monotonic, statistics
+
 
 def calibration_physics_loss(solution, dynamics, batch, *, create_graph=True):
     """冻结 DDMM 的双端点 PDE 残差；输入导数保留到解网络的计算图。"""
@@ -45,128 +45,112 @@ def calibration_anchor_loss(solution, anchors, *, target_soh: float = 1.0):
 
 
 class SOHPostCalibrationTask(LightningModule):
-    """单优化器后校准；物理方法的验证也求输入导数，需 inference_mode=false。
-
-    pruning_reference 保留原剪枝 loss/验证 x1 MSE/不裁剪语义；
-    recovery 按方法自身验证目标选模，量化后逐步投影 q_latent。
-    """
+    """单优化器后校准；冻结动力学网络并微调解网络（量化模型在步后投影 q_latent）。"""
 
     def __init__(
-        self, model: nn.Module, method: str, optimizer: Callable[..., Optimizer],
-        alpha: float = 0.001, beta: float = 0.0, profile: str = "recovery",
-        monitor: str = "val_objective", gradient_clip_norm: float | None = 100.0,
+        self,
+        model: nn.Module,
+        method: str,
+        optimizer: Callable[..., Optimizer],
+        alpha: float = 0.001,
+        beta: float = 0.0,
         lr_schedule: Mapping[str, Any] | None = None,
-        anchor_soh: float = 1.0, anchor_weight: float = 1.0,
+        anchor_soh: float = 1.0,
+        anchor_weight: float = 1.0,
     ):
         super().__init__()
-        solution = model.solution_u
-        if not isinstance(solution, CompactKAN) and not (
-            isinstance(solution, LUTKAN) and solution.bitwidth in (4, 8, 16)
-        ):
-            raise ValueError("postcalibration trains compact models or B4/B8/B16 LUTs, not Float tables")
         if method not in ("data_only", "data_physics", "physics_only"):
             raise ValueError(f"unsupported training method: {method}")
-        if profile not in ("recovery", "pruning_reference"):
-            raise ValueError(f"unknown calibration profile: {profile}")
-        if profile == "pruning_reference" and not isinstance(solution, CompactKAN):
-            raise ValueError("pruning_reference requires a compact model")
-        if method == "physics_only" and beta:
-            raise ValueError("label-guided monotonic loss is not authorized for zero-label methods")
         self.model = model
-        self.method, self.profile, self.monitor = method, profile, monitor
+        self.method = method
         self.alpha, self.beta = alpha, beta
         self.anchor_soh, self.anchor_weight = anchor_soh, anchor_weight
-        self.gradient_clip_norm = gradient_clip_norm
         self._optimizer_factory, self._lr_schedule = optimizer, lr_schedule
         self.model.dynamical_F.requires_grad_(False)
-        self.automatic_optimization = False
-        self._restored_views = None
 
     def forward(self, batch):
         return self.model(batch)
 
-    def on_fit_start(self):
-        """保存授权来源，并禁止在改变数据或预算后冒充原训练恢复。"""
-        data = self.trainer.datamodule
-        if self._restored_views is not None and self._restored_views != data.manifests:
-            raise ValueError("checkpoint data views differ from the requested calibration")
-        data.export_views(Path(self.trainer.default_root_dir) / "data_views")
-
     def on_train_epoch_start(self):
         self.trainer.datamodule.datasets["train"].set_epoch(self.current_epoch)
-        if self.profile == "recovery":
-            self.model.dynamical_F.eval()
+        self.model.dynamical_F.eval()
+
+    def _combine(self, data, physics, anchor, monotonic=None):
+        if self.method == "physics_only":
+            return physics + self.anchor_weight * anchor
+        if self.method == "data_only":
+            return data
+        total = data + self.alpha * physics
+        return total + self.beta * monotonic if monotonic is not None else total
 
     def _loss(self, batch):
         zero = next(self.model.solution_u.parameters()).new_zeros(())
         data = physics = monotonic = anchor = zero
-        current = None
+        sizes: list[int] = []
         if self.method in ("data_only", "data_physics"):
-            if "data" not in batch:
-                raise ValueError(f"{self.method} requires label_fraction > 0")
-            data, monotonic, current, _ = calibration_data_loss(self.model.solution_u, batch["data"])
+            data, monotonic, _ = calibration_data_loss(self.model.solution_u, batch["data"])
+            sizes.append(len(batch["data"]["y1"]))
         if self.method in ("data_physics", "physics_only"):
             physics = calibration_physics_loss(
                 self.model.solution_u, self.model.dynamical_F, batch["physics"],
             )
+            sizes.append(len(batch["physics"]["x1"]))
         if self.method == "physics_only":
             anchor = calibration_anchor_loss(
                 self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
             )
-            total = physics + self.anchor_weight * anchor
-        elif self.method == "data_only":
-            total = data
-        else:
-            total = data + self.alpha * physics + self.beta * monotonic
+            sizes.append(len(batch["anchor"]["x1"]))
+        total = self._combine(data, physics, anchor, monotonic)
         terms = {"data": data, "physics": physics, "monotonic": monotonic, "anchor": anchor}
-        return total, terms, current
+        return total, terms, max(sizes, default=1)
 
     def training_step(self, batch, batch_idx):
-        optimizer = self.optimizers()
-        optimizer.zero_grad()
-        total, terms, _ = self._loss(batch)
+        total, terms, batch_size = self._loss(batch)
         if not bool(torch.isfinite(total)):
             raise FloatingPointError("postcalibration training loss is nonfinite")
-        self.manual_backward(total)
-        if self.gradient_clip_norm is not None:
-            self.clip_gradients(
-                optimizer, gradient_clip_val=self.gradient_clip_norm,
-                gradient_clip_algorithm="norm",
+        for name, value in {**terms, "total": total}.items():
+            self.log(
+                f"train/{name}_loss", value.detach(),
+                on_step=False, on_epoch=True, batch_size=batch_size, sync_dist=True,
             )
-        optimizer.step()
+        return total
+
+    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
+        super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure=optimizer_closure)
         if isinstance(self.model.solution_u, LUTKAN):
             projection = project_codes_(self.model.solution_u)
-            self.log("train/projection_count", float(projection["projection_count"]), batch_size=1)
-        for name, value in {**terms, "total": total}.items():
-            self.log(f"train/{name}_loss", value.detach(), on_step=False, on_epoch=True, batch_size=1)
-        return total.detach()
+            self.log(
+                "train/projection_count", float(projection["projection_count"]),
+                on_step=False, on_epoch=True, batch_size=1,
+            )
 
     def on_validation_epoch_start(self):
         self._validation = {
             name: [0.0, 0] for name in ("endpoint1", "endpoint2", "physics", "anchor")
         }
 
+    def _accumulate(self, name: str, total_value, count: int) -> None:
+        self._validation[name][0] += total_value
+        self._validation[name][1] += count
+
     def validation_step(self, batch, batch_idx):
-        # 独立池可能长度不同，不能按共同 batch 数平均两个不同分母的目标。
+        # 独立池长度可能不同，按各自样本数累加后再求均值。
         if self.method in ("data_only", "data_physics") and "data" in batch:
-            _, _, _, statistics = calibration_data_loss(self.model.solution_u, batch["data"])
+            _, _, statistics = calibration_data_loss(self.model.solution_u, batch["data"])
             for end, (total, count) in enumerate(statistics, start=1):
-                self._validation[f"endpoint{end}"][0] += total.detach()
-                self._validation[f"endpoint{end}"][1] += count
+                self._accumulate(f"endpoint{end}", total.detach(), count)
         if self.method in ("data_physics", "physics_only") and "physics" in batch:
             loss = calibration_physics_loss(
                 self.model.solution_u, self.model.dynamical_F, batch["physics"], create_graph=False,
             )
             size = len(batch["physics"]["x1"])
-            self._validation["physics"][0] += loss.detach() * size
-            self._validation["physics"][1] += size
+            self._accumulate("physics", loss.detach() * size, size)
         if self.method == "physics_only" and "anchor" in batch:
             loss = calibration_anchor_loss(
                 self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
             )
             size = len(batch["anchor"]["x1"])
-            self._validation["anchor"][0] += loss.detach() * size
-            self._validation["anchor"][1] += size
+            self._accumulate("anchor", loss.detach() * size, size)
 
     def on_validation_epoch_end(self):
         values = {}
@@ -180,12 +164,8 @@ class SOHPostCalibrationTask(LightningModule):
             self.log("val_data_loss", values["data"], sync_dist=True)
         if "endpoint1" in values:
             self.log("val/y/mse", values["endpoint1"], sync_dist=True)
-        if self.monitor == "val/y/mse" and "endpoint1" not in values:
-            raise ValueError("the selected validation view has no authorized x1 labels")
-        objective = (
-            values["physics"] + self.anchor_weight * values["anchor"] if self.method == "physics_only"
-            else values["data"] if self.method == "data_only"
-            else values["data"] + self.alpha * values["physics"]
+        objective = self._combine(
+            values.get("data", 0.0), values.get("physics", 0.0), values.get("anchor", 0.0),
         )
         if not bool(torch.isfinite(objective)):
             raise FloatingPointError("postcalibration validation objective is nonfinite")
@@ -198,25 +178,3 @@ class SOHPostCalibrationTask(LightningModule):
         options = dict(self._lr_schedule)
         scheduler = options.pop("scheduler")(optimizer=optimizer)
         return [optimizer], [{"scheduler": scheduler, **options}]
-
-    def on_train_epoch_end(self):
-        if self._lr_schedule is not None:
-            self.lr_schedulers().step()
-
-    def _objective_definition(self):
-        objective = {
-            "method": self.method, "profile": self.profile, "alpha": self.alpha,
-            "beta": self.beta, "monitor": self.monitor,
-        }
-        if self.method == "physics_only":
-            objective.update({"anchor_soh": self.anchor_soh, "anchor_weight": self.anchor_weight})
-        return objective
-
-    def on_save_checkpoint(self, checkpoint):
-        checkpoint["calibration_views"] = self.trainer.datamodule.manifests
-        checkpoint["calibration_objective"] = self._objective_definition()
-
-    def on_load_checkpoint(self, checkpoint):
-        self._restored_views = checkpoint["calibration_views"]
-        if checkpoint["calibration_objective"] != self._objective_definition():
-            raise ValueError("checkpoint calibration objective differs from the requested task")

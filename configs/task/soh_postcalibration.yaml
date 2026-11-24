@@ -1,14 +1,11 @@
 _target_: soh_pylut.tasks.postcalibration_task.SOHPostCalibrationTask
 method: data_physics
-profile: recovery
-monitor: val_objective
 alpha: 0.001
 beta: 0.0
 # 仅 physics_only 使用；1.0 为比例单位的满健康先验，不是观测标签。
 anchor_soh: 1.0
 anchor_weight: 1.0
 
-gradient_clip_norm: 100.0
 optimizer:
   _target_: torch.optim.Adam
   _partial_: true

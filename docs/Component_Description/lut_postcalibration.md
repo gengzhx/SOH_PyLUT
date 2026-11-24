@@ -24,7 +24,7 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 | --- | --- |
 | `src/soh_pylut/data/views.py` | 电池数量选择、按 pair 比例嵌套抽样、物理池与早期物理锚点提取 |
 | `src/soh_pylut/data/postcalibration.py` | Train/Val 统一多池 DataModule（对齐 `soh_postcalibration.yaml`）、循环取样与 worker epoch 传递 |
-| `src/soh_pylut/tasks/postcalibration_task.py` | 无 mask 双端点监督/PDE/锚点/可选单调损失、单优化器、裁剪、投影与选模 |
+| `src/soh_pylut/tasks/postcalibration_task.py` | 无 mask 双端点监督/PDE/锚点/可选单调损失、自动优化与步后 `LUTKAN` 投影 |
 | `src/soh_pylut/runners/postcalibrate.py` | 多资产校准、可选级联、来源关联、冻结及统一评价（未适配当前接口） |
 | `src/soh_pylut/evaluation/postcalibration.py` | 完整回归、轨迹、拐点、成本与校准前后对比 |
 | `workflows/postcalibration/run.py` | 多资产阶段入口（未适配当前接口） |
@@ -57,19 +57,19 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 DataModule 与 `task.method` 解耦，统一物化 `physics`、`anchor` 及（当 `label_fraction > 0` 或 `val` 阶段时）`data` 池，
 由 `SOHPostCalibrationTask` 根据 `method` 按需取用。`physics_only` 默认包含早期物理锚点项
 （将 `task.anchor_weight` 设为 `0.0` 即退化为无锚点纯 PDE）；`data_only` 与 `data_physics` 要求 `label_fraction > 0`
-（否则在 `_loss` 中抛出 `ValueError`）。
+（否则 `batch` 缺少 `"data"` 池时会触发 `KeyError`）。
 
 物理项复用 `physics_outputs`，冻结 DDMM 参数但保留对其输入的自动微分：
 
 $$u=S(h,t),\qquad f=\partial_tu-F([h,t,u,\nabla_hu])$$
 $$L_{\mathrm{PDE}}=\tfrac12\operatorname{mean}(f_1^2)+\tfrac12\operatorname{mean}(f_2^2)$$
 
-原剪枝 `pruning_reference` 配方保留监督/PDE/标签差引导单调项、验证 x1 MSE、
-剪枝专用 epoch-1 LR 和不裁剪梯度的行为。
-量化 `recovery` 配方不包含单调项，按方法自身验证目标选模；`data_only` 为监督损失，
-`physics_only` 为 `PDE + anchor_weight·锚点 MSE`，
+后校准默认不启用单调项（`beta: 0.0`，需时可通过配置开启），并按方法自身验证目标 `val_objective` 选模：
+`data_only` 为监督损失，`physics_only` 为 `PDE + anchor_weight·锚点 MSE`，
 `data_physics` 为 `监督 + alpha·PDE`。各方法的 loss 不能跨方法直接排名。
-Adam、warmup/cosine、裁剪与预算来自配方，参数实际取值以配置为准。
+Task 采用 Lightning 原生自动优化（通过 `trainer.gradient_clip_val` 裁剪梯度），
+并在 `optimizer_step` 后对 `LUTKAN` 执行 `project_codes_` 投影；
+Adam、warmup/cosine 与预算来自配方，参数实际取值以配置为准。
 `build_postcalibration_lr` 复用参考 epoch-1 索引：前两轮采用 warmup 起点，
 不直接套用基础训练的原生 LinearLR 时间索引。
 
@@ -158,7 +158,7 @@ uv run --frozen dltrain --config-name=postcalibration/single_pruned \
   task.method=data_physics
 ```
 
-恢复训练使用原次训练 `run.ckpt_path`；checkpoint 核对数据视图和目标语义，改变数据或目标配置不能续跑（不再校验源资产 SHA-256）。
+恢复训练使用原次训练 `run.ckpt_path`（标准 Lightning checkpoint，不再额外保存或强校验 `calibration_views` 与 `calibration_objective`）。
 
 ## 6. 多资产阶段的评价与产物设计
 
@@ -186,7 +186,7 @@ runs/postcalibration/<name>/<id>/
         summary.csv / summary.yaml
 ```
 
-公共训练目录另外保存 best/last checkpoint、train_result 和 data_views/views.yaml。
+公共训练目录另外保存 best/last checkpoint 与 train_result（单次训练不再额外落盘 `data_views/views.yaml`）。
 阶段指标还记录实际训练电池数量/编号、选择 seed、物理池范围、两池电池数、
 实际标签数、更新数、完成 epoch、训练耗时、参数数/表项数和部署张量成本；
 成本不是 MCU 实测 Flash/RAM/耗时。未请求评价时明确标记 `evaluation_status=not_requested`。
@@ -198,9 +198,9 @@ runs/postcalibration/<name>/<id>/
 ## 7. 验证与限制
 
 - **本次已验证**：
-  - `postcalibration/single_lut` 与 `postcalibration/single_pruned` 的 Hydra 配置组合及 `SOHCalibrationDataModule` 实例化。
+  - `postcalibrate`、`postcalibration/single_lut` 与 `postcalibration/single_pruned` 的 Hydra 配置组合（含 `trainer.gradient_clip_val=100.0` 与 `callbacks.model_checkpoint.monitor=val_objective`）。
   - 在临时合成 `.npz` 数据集上，`SOHCalibrationDataModule` 对 `label_fraction=0.0` 返回 `['physics', 'anchor']`，对 `label_fraction=0.5` 返回 `['physics', 'data', 'anchor']` 且不含 `mask1`/`mask2`。
-  - `SOHPostCalibrationTask` 在 `CompactKAN` 上对 `data_only`、`data_physics`、`physics_only` 三种模式的 `_loss`、`validation_step` 和 `on_validation_epoch_end` 可正常运行。
+  - `SOHPostCalibrationTask` 在 8-bit 量化 `LUTKAN` 上通过 Lightning 自动优化 `Trainer.fit`（含 `optimizer_step` 投影、`build_postcalibration_lr` 调度与 `inference_mode=false`），对 `data_only`、`data_physics`、`physics_only` 三种模式完成训练与 `val_objective` 验证。
 - **未适配与已知限制**：
   - `src/soh_pylut/tests/test_postcalibration.py`、`src/soh_pylut/runners/postcalibrate.py` 与 `workflows/postcalibration/{run,prepare_views}.py` 仍依赖已移除的旧压缩/旧视图接口，尚未适配本次简化。
   - 真实 HUST 正式预算下的完整训练、多 seed 精度恢复、硬件部署及统计显著性均未在本轮验证。

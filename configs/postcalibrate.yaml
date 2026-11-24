@@ -29,6 +29,7 @@ task:
 
 trainer:
   inference_mode: false  # 物理损失在 Val 也需要对输入求导
+  gradient_clip_val: 100.0
 
 execution:
   post_fit_test: false
