@@ -81,7 +81,7 @@ def run_compression_grid_stage(
             "resolution": resolution,
             "bitwidth": bitwidth,
             "run_dir": res["run_dir"],
-            "manifest": res["manifest"],
+            "asset": res["asset"],
         })
 
     write_yaml(index_path, {"models": models})
@@ -110,7 +110,7 @@ def run_evaluation_stage(
 
     rows: list[dict[str, Any]] = []
     for item in models:
-        model, _ = load_model_asset(item["manifest"], device=eval_cfg["device"])
+        model, _ = load_model_asset(item["asset"], device=eval_cfg["device"])
         _, evaluated = evaluate_solution(
             model.solution_u,
             split_data["x1"],
@@ -132,7 +132,7 @@ def run_evaluation_stage(
             **evaluated["metrics"],
             "active_edge_count": cost.get("active_edge_count"),
             "deployment_tensor_bytes": cost.get("deployment_tensor_bytes"),
-            "manifest": item["manifest"],
+            "asset": item["asset"],
         })
 
     write_csv(output / "summary.csv", rows)

@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from soh_pylut.compression.artifacts import (
-    load_model_asset, replace_solution_config, save_model_asset,
+    load_model_asset, save_model_asset,
 )
 from soh_pylut.compression.cost import representation_cost
 from soh_pylut.compression.domains import LayerDomain, trace_domains
@@ -368,20 +368,21 @@ def test_asset_is_self_contained_stores_real_codes_and_rejects_overwrite(tmp_pat
     if bits is not None:
         solution = quantize_lut(solution, bits)
     model.solution_u = solution
-    model_cfg = replace_solution_config(cfg["model"], solution)
-    root = tmp_path / "asset"
-    manifest = save_model_asset(root, model, model_cfg)
+    asset_file = tmp_path / "asset.pt"
+    saved = save_model_asset(asset_file, model, cfg["model"])
     with pytest.raises(FileExistsError):
-        save_model_asset(root, model, model_cfg)
-    moved = tmp_path / "independent"
-    shutil.copytree(root, moved)
-    restored, _ = load_model_asset(moved / manifest.name)
+        save_model_asset(asset_file, model, cfg["model"])
+    moved = tmp_path / "independent" / "asset.pt"
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(saved, moved)
+    restored, _ = load_model_asset(moved)
     x = torch.rand(3, 17)
     torch.testing.assert_close(restored({"x1": x})["y"], model({"x1": x})["y"], atol=0, rtol=0)
     assert _state_hash(restored.dynamical_F) == _state_hash(model.dynamical_F)
     assert all(not parameter.requires_grad for parameter in restored.dynamical_F.parameters())
     if bits is not None:
-        state = torch.load(root / "weights.pt", weights_only=True)
+        payload = torch.load(saved, map_location="cpu", weights_only=False)
+        state = payload["state_dict"]
         expected_dtype = torch.int16 if bits == 16 else torch.int8
         assert all(
             value.dtype == expected_dtype

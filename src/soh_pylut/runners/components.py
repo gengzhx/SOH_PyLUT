@@ -51,7 +51,7 @@ def build_model(
     """
     resolved = dict(cfg)
     if run is not None:
-        for key in ("manifest_path", "weights_path"):
+        for key in ("asset_path", "weights_path"):
             value = resolved.get(key)
             if value:
                 path = Path(value)

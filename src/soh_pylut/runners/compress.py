@@ -10,10 +10,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from soh_pylut.compression.artifacts import (
-    replace_solution_config,
-    save_model_asset,
-)
+from soh_pylut.compression.artifacts import save_model_asset
 from soh_pylut.compression.domains import trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut
 from soh_pylut.compression.pruning import build_pruned_mask, edge_importance, rank_edges
@@ -115,24 +112,18 @@ def run_compress(
         if bitwidth is not None:
             solution = quantize_lut(solution, int(bitwidth))
 
-         # 4. 只保存最终模型资产（不再记录复杂 provenance）
-                # 4. 只保存最终模型资产
+        # 4. 只保存最终单文件模型资产
         source.solution_u = solution
         source.dynamical_F.requires_grad_(False)
-        final_cfg = (
-            replace_solution_config(source_cfg["model"], solution)
-            if isinstance(solution, (CompactKAN, LUTKAN))
-            else source_cfg["model"]
-        )
-        manifest_path = save_model_asset(
-            run.path / "asset",
+        asset_path = save_model_asset(
+            run.path / "asset.pt",
             source,
-            final_cfg,
+            source_cfg["model"],
         )
 
         result.update({
             "status": "success",
-            "manifest": str(manifest_path),
+            "asset": str(asset_path),
         })
         write_yaml(run.path / "compression_result.yaml", result)
         return result

@@ -10,7 +10,7 @@ calibration:
   model_type: ???        # 剪枝紧凑模型类型
 
 model:
-  manifest_path: ???     # 剪枝输出的 asset/manifest.yaml
+  asset_path: ???        # 剪枝输出的 asset.pt
 
 data:
   dataset_root: ???      # 已构建的 SOH 数据版本

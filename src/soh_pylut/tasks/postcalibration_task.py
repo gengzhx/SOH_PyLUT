@@ -213,13 +213,10 @@ class SOHPostCalibrationTask(LightningModule):
         return objective
 
     def on_save_checkpoint(self, checkpoint):
-        checkpoint["calibration_source_sha256"] = getattr(self.model, "_source_asset_sha256", None)
         checkpoint["calibration_views"] = self.trainer.datamodule.manifests
         checkpoint["calibration_objective"] = self._objective_definition()
 
     def on_load_checkpoint(self, checkpoint):
-        if checkpoint["calibration_source_sha256"] != getattr(self.model, "_source_asset_sha256", None):
-            raise ValueError("checkpoint source asset differs from the requested calibration")
         self._restored_views = checkpoint["calibration_views"]
         if checkpoint["calibration_objective"] != self._objective_definition():
             raise ValueError("checkpoint calibration objective differs from the requested task")

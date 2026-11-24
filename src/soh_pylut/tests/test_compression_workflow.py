@@ -11,7 +11,7 @@ import torch
 import yaml
 
 from soh_pylut.compression.artifacts import (
-    load_model_asset, replace_solution_config, save_model_asset,
+    load_model_asset, save_model_asset,
 )
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.layers.active_edges import all_active_edges
@@ -110,7 +110,7 @@ def test_single_compress_reads_only_train_and_preserves_source(repository, monke
     output = Path(result["run_dir"])
     assert (output / "config.yaml").is_file()
     assert read_yaml(output / "compression_result.yaml")["status"] == "success"
-    model, _ = load_model_asset(result["manifest"])
+    model, _ = load_model_asset(result["asset"])
     assert isinstance(model.solution_u, LUTKAN)
     assert model.solution_u.resolution == 2
     assert model.solution_u.bitwidth == 4
@@ -147,13 +147,12 @@ def test_pruned_finetuning_runs_standalone_via_dltrain(repository):
     compact = CompactKAN.from_dense(source.solution_u, all_active_edges(widths))
     source.solution_u = compact
     source.dynamical_F.requires_grad_(False)
-    asset_cfg = replace_solution_config(pikan_cfg["model"], compact)
-    manifest = save_model_asset(context.root / "runs/standalone_asset", source, asset_cfg)
+    asset = save_model_asset(context.root / "runs/standalone_asset.pt", source, pikan_cfg["model"])
     training_cfg = to_plain_dict(compose_config(
         context.root / "configs",
         config_name="training/soh_pruned_pikan",
         overrides=[
-            f"model.manifest_path={manifest.relative_to(context.root)}",
+            f"model.asset_path={asset.relative_to(context.root)}",
             "runtime=cpu",
             "trainer.max_epochs=1",
             "trainer.limit_train_batches=1",

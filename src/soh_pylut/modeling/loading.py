@@ -5,8 +5,6 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from soh_pylut.utils.io import file_hashe
-
 
 def initialize_model(
     model: nn.Module, weights_path: str | Path, checkpoint_prefix: str | None = None,
@@ -23,18 +21,4 @@ def initialize_model(
             if key.startswith(checkpoint_prefix)
         }
     model.load_state_dict(state, strict=True)
-    return model
-
-
-def load_asset_model(
-    manifest_path: str | Path | None,
-    device: str | torch.device = "cpu",
-) -> nn.Module:
-    """从自包含压缩资产 manifest.yaml 重建并初始化模型，供 Hydra/run_train 直接实例化。"""
-    if manifest_path is None:
-        raise ValueError("model.manifest_path must point to a model asset manifest.yaml")
-    from soh_pylut.compression.artifacts import load_model_asset
-
-    model, _ = load_model_asset(manifest_path, device=device)
-    model._source_asset_sha256 = file_hashe(manifest_path)
     return model

@@ -16,7 +16,7 @@ calibration:
   model_type: ???        # 由 single_pruned / single_lut 声明
 
 model:
-  manifest_path: ???     # 源模型资产的 manifest.yaml，不是裸 weights.pt
+  asset_path: ???        # 源模型资产的单文件 asset.pt
 
 data:
   dataset_root: ???      # 已构建的 SOH 数据版本
