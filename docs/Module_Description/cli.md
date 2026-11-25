@@ -26,6 +26,7 @@ dlbuild-data = "soh_pylut.cli:build_dataset"
 dltrain = "soh_pylut.cli:train"
 dlrun = "soh_pylut.cli:run_experiment"
 dlhpo = "soh_pylut.cli:run_hpo"
+dlmatrix = "soh_pylut.cli:run_matrix"
 ```
 
 例如：
@@ -43,6 +44,7 @@ uv run dlbuild-data dataset_build.seed=42
 | `dlbuild-data` | `build_dataset`  | CLI、Builder 和 SOHAdapter 均有实现；SOH 协议与验证见数据组件文档 |
 | `dltrain`      | `train`          | 训练编排、组件构建、数据、模型、Task 和 tracking 均有实现；具体配置组合仍需运行验证 |
 | `dlrun`        | `experiment`     | 串行编排 train/HPO/compress job，具体行为与验收边界见实验模块文档 |
+| `dlmatrix`     | `matrix`         | 展开 `items × grids` 矩阵并调用 `run_experiment` 执行与汇总 |
 | `dlhpo`        | `hpo`            | 已接通 Optuna 训练搜索；压缩分发存在但当前没有完整的压缩搜索链路，详见 HPO 文档 |
 
 `dlrun --validate-only` 可用于组合默认实验配置，但不加载子任务配置，也不证明实验编排能够执行。

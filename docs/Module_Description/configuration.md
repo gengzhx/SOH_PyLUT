@@ -28,6 +28,7 @@
 | `compress.yaml`      | `run_compress` / `dlrun` 的 `compress` job | 只配置一个无训练转换；评价由压缩 workflow 负责 |
 | `postcalibrate.yaml` | 后校准 workflow / Python（阶段入口暂不可运行） | 组合校准方法、标签预算、级联及完整评价 |
 | `experiment.yaml`    | `dlrun`           | 定义有序训练、HPO 与压缩任务清单 |
+| `matrix.yaml`        | `dlmatrix`        | 定义通用参数矩阵（`items × grids`）与目标任务入口 |
 | `hpo.yaml`           | `dlhpo`           | 定义超参数搜索方案               |
 
 注册命令不代表对应执行链路已经可用，当前限制见第 8 节。

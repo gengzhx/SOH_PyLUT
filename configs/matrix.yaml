@@ -1,0 +1,9 @@
+matrix:
+  name: default
+  output_dir: runs/matrices
+  on_error: raise
+  job_type: train
+  config_name: training/soh_mlp
+  fixed_overrides: []
+  items: []
+  grids: {}

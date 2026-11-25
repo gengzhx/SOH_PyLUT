@@ -21,6 +21,7 @@ OPERATIONS = {
     "hpo": ("soh_pylut.runners.hpo", "run_hpo"),
     "compress": ("soh_pylut.runners.compress", "run_compress"),
     "experiment": ("soh_pylut.runners.experiment", "run_experiment"),
+    "matrix": ("soh_pylut.runners.matrix", "run_matrix"),
 } #命令路由映射表,将各个业务操作的字符串别名，映射为对应的 (模块导入路径, 目标执行函数名) 元组
 
 
@@ -46,6 +47,11 @@ def run_compress(cfg: Any | None = None):
 def run_experiment(cfg: Any | None = None):
     """Validate and dispatch the selected Execution Plan."""
     return _run("experiment", cfg)
+
+
+def run_matrix(cfg: Any | None = None):
+    """组合矩阵配置，并展开执行实验矩阵。"""
+    return _run("matrix", cfg)
 
 
 

@@ -27,6 +27,7 @@ dlbuild-data = "soh_pylut.cli:build_dataset"
 dltrain = "soh_pylut.cli:train"
 dlrun = "soh_pylut.cli:run_experiment"
 dlhpo = "soh_pylut.cli:run_hpo"
+dlmatrix = "soh_pylut.cli:run_matrix"
 
 [build-system]
 requires = ["uv_build>=0.11.6,<0.12.0"]

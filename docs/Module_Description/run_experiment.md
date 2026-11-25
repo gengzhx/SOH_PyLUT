@@ -34,7 +34,9 @@
 | 路径                                        | 职责                                   |
 | ------------------------------------------- | -------------------------------------- |
 | `src/soh_pylut/runners/experiment.py`   | 实验主编排、job 执行及异常处理         |
+| `src/soh_pylut/runners/matrix.py`       | 通用矩阵执行器：展开配置、复用 `run_experiment` 与导出产物 |
 | `src/soh_pylut/experiments/results.py`  | 初始任务记录、结果结构、快照组装与保存 |
+| `src/soh_pylut/experiments/matrix.py`   | `items × grids` 展开、子网格并集去重与 `matrix_result.yaml` 组装 |
 | `src/soh_pylut/runners/train.py`        | 执行单次训练，返回 `TrainResult`     |
 | `src/soh_pylut/runners/hpo.py`          | 执行一项搜索，返回 `HpoResult`       |
 | `src/soh_pylut/runners/compress.py`     | 执行一次无训练压缩，返回资产路径，不评价 |
@@ -355,7 +357,7 @@ CLI 正常拿到结果时会打印 YAML，`status != "success"` 时退出码为 
 
 - 已有源码支持 `train`、`hpo`、`compress` 三种任务、顺序串行执行及 YAML 结果保存；源码存在不等于所有组合已通过验收。
 - 支持显式指定目录按 job 续跑；不恢复子任务内部训练进度，不提供并行调度、自动重试、依赖图或上游结果注入。
-- 当前没有自动矩阵展开、多 seed 统计、跨任务统一指标排名或额外的实验级 MLflow 父会话。
+- 当前已支持通过独立的通用矩阵入口 `run_matrix`（CLI：`dlmatrix`、默认配置 `configs/matrix.yaml`）将 `items × grids`（支持多子网格并集去重）展开为 `experiment.jobs` 并复用 `run_experiment` 执行、续跑与汇总 `matrix_result.yaml`；`run_experiment` 自身仍不负责多 seed 统计聚合、跨任务统一指标排名或额外父会话。
 - HPO 执行期间实验 job 保持 `running`，不会按 trial 更新实验进度；中断时也不保证导出完整的内存 Study 或 `HpoResult`。
 - `on_error` 没有独立的枚举校验；只有精确的 `continue` 允许普通任务失败后继续，其他值均按停止处理。开发时只使用文档约定的两个值。
 - 当前空 `jobs` 列表会返回零任务的 `success`；它不能证明训练链路已验证。

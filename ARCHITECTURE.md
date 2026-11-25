@@ -46,10 +46,11 @@ CLI / Python 调用
     ├── HPO 配置 → run_hpo → trial 配置 → run_train / run_compress
     ├── 压缩配置 → run_compress（单次无训练转换）
     ├── 后校准 workflow → run_postcalibration → run_train / 可选纯压缩转换 / 冻结评价
-    └── 实验配置 → run_experiment
-                      ├── train job    → run_train
-                       ├── hpo job      → run_hpo
-                      └── compress job → run_compress
+    ├── 实验配置 → run_experiment
+    │                 ├── train job    → run_train
+    │                 ├── hpo job      → run_hpo
+    │                 └── compress job → run_compress
+    └── 矩阵配置 → run_matrix → run_experiment
 
 run_train → DataModule / Model / Task → Trainer → 本地结果 / Tracking
 ```
@@ -69,6 +70,7 @@ HPO 负责生成 trial 操作配置，实验编排负责组合各 job 的配置�
 | `runners/compress.py`        | 单次无训练剪枝、LUT 构建、量化与最终资产保存             | 网格展开、评价、训练和微调           |
 | `runners/postcalibrate.py`   | 后校准训练调度、可选级联转换、资产冻结与完整评价         | 独立训练循环与损失实现               |
 | `runners/experiment.py`      | train/HPO/compress 任务清单的串行编排、配置覆盖与异常策略 | 独立训练、参数采样与任务专属算法     |
+| `runners/matrix.py`          | 通用 `items × grids` 矩阵展开、调用 `run_experiment` 及产物汇总 | 任务专属逻辑与离线指标评估           |
 | `runners/components.py`      | 组件实例化与依赖注入                                      | 训练循环                             |
 | `runners/trainer_factory.py` | 创建 Trainer、实例化 Callback、注入外部 Logger            | 创建 Logger 或 tracking 会话         |
 | `runners/lightning_state.py` | 将 Lightning 状态转换为普通数据快照                       | 结果持久化                           |
@@ -80,7 +82,7 @@ HPO 负责生成 trial 操作配置，实验编排负责组合各 job 的配置�
 | 自定义 Callback（按需实现）    | Lightning 训练事件扩展                                    | 独立训练循环                         |
 | `tracking/`                  | tracking 会话、Logger 绑定和记录                          | 模型计算                             |
 | `hpo/`                       | 参数采样、pruning Callback 和 HPO 结果组装与保存          | 另一套训练主干                       |
-| `experiments/`               | 实验任务记录、状态计数与结果快照保存                      | 任务调度、参数采样与指标统计聚合     |
+| `experiments/`               | 实验任务记录、状态计数、矩阵展开与结果快照保存             | 任务调度、参数采样与指标统计聚合     |
 | `utils/`                     | 公共配置组合、转换及其他小型通用工具                      | 上层业务编排                         |
 
 当前 HPO 主编排位于 `runners/hpo.py`，可复用的采样、剪枝和结果处理位于 `hpo/`。
@@ -197,7 +199,7 @@ Task
 | `tracking/`      | 日志、指标和产物记录              |
 
 根级 `build_dataset.yaml`、`train.yaml`、`compress.yaml`、`postcalibrate.yaml`、
-`experiment.yaml`、`hpo.yaml` 是可继承、可覆盖的默认配置。后校准阶段当前由 workflow/Python
+`experiment.yaml`、`matrix.yaml`、`hpo.yaml` 是可继承、可覆盖的默认配置。后校准阶段当前由 workflow/Python
 调用，单次训练仍经 `dltrain`，不新增实验 job 类型。
 新增任务分别在 `dataset_build/`、`training/`、`compression/`、`experiment/`、`hpo/`、`workflow/` 下创建具名方案，继承默认主配置并覆盖差异，不为单个任务改写共享默认值。
 具名入口与组件组配置应明确区分，不能因位于同一目录就按同一种方式加载。
