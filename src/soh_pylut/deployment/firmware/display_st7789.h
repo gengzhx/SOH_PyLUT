@@ -24,17 +24,27 @@
 #define SOH_LCD_BL 13
 #endif
 
+#if defined(ARDUINO_ARCH_MBED) || defined(ARDUINO_ARCH_MBED_RP2040)
+static arduino::MbedSPI soh_lcd_spi(
+    NC,
+    digitalPinToPinName(SOH_LCD_MOSI),
+    digitalPinToPinName(SOH_LCD_SCK));
+#define SOH_LCD_SPI soh_lcd_spi
+#else
+#define SOH_LCD_SPI SPI1
+#endif
+
 static inline void soh_st7789_cmd(uint8_t cmd) {
   digitalWrite(SOH_LCD_DC, LOW);
   digitalWrite(SOH_LCD_CS, LOW);
-  SPI1.transfer(cmd);
+  SOH_LCD_SPI.transfer(cmd);
   digitalWrite(SOH_LCD_CS, HIGH);
 }
 
 static inline void soh_st7789_data8(uint8_t data) {
   digitalWrite(SOH_LCD_DC, HIGH);
   digitalWrite(SOH_LCD_CS, LOW);
-  SPI1.transfer(data);
+  SOH_LCD_SPI.transfer(data);
   digitalWrite(SOH_LCD_CS, HIGH);
 }
 
@@ -55,8 +65,8 @@ static inline void soh_st7789_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint
   digitalWrite(SOH_LCD_DC, HIGH);
   digitalWrite(SOH_LCD_CS, LOW);
   for (uint32_t i = 0; i < (uint32_t)w * h; ++i) {
-    SPI1.transfer(hi);
-    SPI1.transfer(lo);
+    SOH_LCD_SPI.transfer(hi);
+    SOH_LCD_SPI.transfer(lo);
   }
   digitalWrite(SOH_LCD_CS, HIGH);
 }
@@ -76,8 +86,8 @@ static inline void soh_st7789_draw_char(uint16_t x, uint16_t y, char ch, uint8_t
         const uint8_t hi = (uint8_t)(c >> 8);
         const uint8_t lo = (uint8_t)(c & 0xFF);
         for (uint8_t sx = 0; sx < scale; ++sx) {
-          SPI1.transfer(hi);
-          SPI1.transfer(lo);
+          SOH_LCD_SPI.transfer(hi);
+          SOH_LCD_SPI.transfer(lo);
         }
       }
     }
@@ -110,10 +120,12 @@ static inline bool soh_display_init() {
   digitalWrite(SOH_LCD_CS, HIGH);
   digitalWrite(SOH_LCD_BL, HIGH);
 
-  SPI1.setSCK(SOH_LCD_SCK);
-  SPI1.setTX(SOH_LCD_MOSI);
-  SPI1.begin();
-  SPI1.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE0));
+#if !defined(ARDUINO_ARCH_MBED) && !defined(ARDUINO_ARCH_MBED_RP2040)
+  SOH_LCD_SPI.setSCK(SOH_LCD_SCK);
+  SOH_LCD_SPI.setTX(SOH_LCD_MOSI);
+#endif
+  SOH_LCD_SPI.begin();
+  SOH_LCD_SPI.beginTransaction(SPISettings(40000000, MSBFIRST, SPI_MODE0));
 
   digitalWrite(SOH_LCD_RST, HIGH); delay(20);
   digitalWrite(SOH_LCD_RST, LOW);  delay(20);
@@ -131,7 +143,7 @@ static inline bool soh_display_init() {
 
 static inline void soh_display_latency(float median_us) {
   char line[64];
-  snprintf(line, sizeof(line), "Average inference latency: %.2f us", (double)median_us);
+  snprintf(line, sizeof(line), "Average inference latency: %.3f ms", (double)median_us / 1000.0);
   soh_st7789_fill_rect(0, 0, 240, 240, 0x0000);
   soh_st7789_draw_text(8, 96, line, 2, 0x07E0, 0x0000);
 }

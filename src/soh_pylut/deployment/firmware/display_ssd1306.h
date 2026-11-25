@@ -50,7 +50,7 @@ static inline void soh_display_latency(float median_us) {
   memset(buf, 0, sizeof(buf));
 
   char text[64];
-  snprintf(text, sizeof(text), "Average inference latency: %.2f us", (double)median_us);
+  snprintf(text, sizeof(text), "Average inference latency: %.3f ms", (double)median_us / 1000.0);
 
   int col = 0;
   int page = 2;

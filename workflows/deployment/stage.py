@@ -102,7 +102,10 @@ def _load_or_init_records(
 ) -> dict[tuple[str, str], dict[str, Any]]:
     path = _records_path(output)
     if path.is_file():
-        rows = read_yaml(path)
+        import yaml
+
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        rows = raw["records"] if isinstance(raw, dict) and "records" in raw else raw
         return {(str(r["tag"]), str(r["target"])): r for r in rows}
     table: dict[tuple[str, str], dict[str, Any]] = {}
     for item in items:
@@ -128,7 +131,7 @@ def _load_or_init_records(
 
 
 def _save_records(output: Path, table: Mapping[tuple[str, str], dict[str, Any]]) -> None:
-    write_yaml(_records_path(output), list(table.values()))
+    write_yaml(_records_path(output), {"records": list(table.values())})
 
 
 def run_deployment_workflow(

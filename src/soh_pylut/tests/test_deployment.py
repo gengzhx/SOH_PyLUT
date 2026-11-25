@@ -264,3 +264,57 @@ def test_run_deploy_and_workflow_smoke(tmp_path: Path):
     ])
     assert len(pareto) == 1
     assert "M100_R4_B4" in format_deployment_terminal_summary([{"tag": "M100_R4_B4", "target": "rp2040", "representation": "quantized_lut", "payload_bytes": 100}])
+
+
+def test_rp2040_hardware_handshake_and_batch_reboot(tmp_path: Path, monkeypatch):
+    from soh_pylut.deployment import hardware as hw
+
+    cdir = tmp_path / "case_rp2040"
+    cdir.mkdir()
+    (cdir / "firmware.uf2").write_bytes(b"UF2\x00dummy")
+    (cdir / "meta.json").write_text(
+        json.dumps({"case_id": "rp_case", "payload_sha256": "deadbeef"}),
+        encoding="utf-8",
+    )
+
+    events: list[str] = []
+
+    def fake_enter_bootsel(*args, **kwargs):
+        events.append("enter_bootsel")
+        return True
+
+    def fake_flash(*args, **kwargs):
+        events.append("flash_uf2")
+        return True, "picotool"
+
+    def fake_wait_port(*args, **kwargs):
+        events.append("wait_port")
+        return "/dev/ttyACM0"
+
+    def fake_capture(port, *, baud, case_id, done_marker, timeout_s, on_progress=None):
+        events.append(f"capture:{port}")
+        return (
+            f"SOH_MCU_READY:{case_id}:deadbeef\n"
+            f'SOH_MCU_JSON:{{"schema_version":"soh-mcu-serial-v1","case_id":"{case_id}","target":"rp2040",'
+            f'"raw_total_us":[1200,1210,1190],"expected_max_abs":0.0001,"overflow_count":0,"nonfinite_count":0}}\n'
+            f"{done_marker}\n"
+        )
+
+    monkeypatch.setattr(hw, "_enter_rp2040_bootsel", fake_enter_bootsel)
+    monkeypatch.setattr(hw, "_flash_rp2040_firmware", fake_flash)
+    monkeypatch.setattr(hw, "_wait_for_port", fake_wait_port)
+    monkeypatch.setattr(hw, "_capture_serial", fake_capture)
+
+    res = hw.upload_and_capture_hardware(
+        cdir,
+        target="rp2040",
+        repeats=3,
+        inner_iters=2,
+        input_count=4,
+        upload=True,
+        reboot_bootsel_after=True,
+    )
+    assert res["status"] == "SUCCESS"
+    assert res["latency_median_us"] == pytest.approx(150.0)
+    assert events == ["enter_bootsel", "flash_uf2", "wait_port", "capture:/dev/ttyACM0", "enter_bootsel"]
+    assert (cdir / "hardware_result.json").is_file()
