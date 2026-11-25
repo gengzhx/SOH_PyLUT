@@ -12,9 +12,6 @@ run:
   path: ${run.work_dir}/runs/postcalibration
   seed: 0
 
-calibration:
-  model_type: ???        # 由 single_pruned / single_lut 声明
-
 model:
   asset_path: ???        # 源模型资产的单文件 asset.pt
 
@@ -22,7 +19,6 @@ data:
   dataset_root: ???      # 已构建的 SOH 数据版本
   train_battery_count: ???
   label_fraction: ???    # 0.1 表示 10%
-
 
 task:
   method: ???            # physics_only / data_only / data_physics

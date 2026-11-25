@@ -78,10 +78,16 @@ def save_model_asset(
         for index, layer in enumerate(solution.layers):
             state[f"solution_u.layers.{index}.q_latent"] = layer.hard_codes().detach().cpu()
 
-    payload = {
-        "container_cfg": {
+    container_cfg = getattr(model, "_container_cfg", None)
+    if container_cfg is None:
+        container_cfg = {
             key: deepcopy(value) for key, value in model_cfg.items() if key != "solution_u"
-        },
+        }
+    else:
+        container_cfg = deepcopy(container_cfg)
+
+    payload = {
+        "container_cfg": container_cfg,
         "solution_meta": _solution_meta(solution, model_cfg),
         "state_dict": state,
     }
@@ -98,11 +104,13 @@ def load_model_asset(
         raise ValueError("model.asset_path must point to a model asset .pt file")
     payload = torch.load(Path(asset_path), map_location="cpu", weights_only=False)
     solution = _build_solution(payload["solution_meta"])
+    container_cfg = dict(payload["container_cfg"])
     model = instantiate(
-        dict(payload["container_cfg"]),
+        deepcopy(container_cfg),
         solution_u=solution,
         freeze_dynamics=True,
         _convert_="all",
     )
+    model._container_cfg = container_cfg
     model.load_state_dict(payload["state_dict"], strict=True)
     return model.to(device)

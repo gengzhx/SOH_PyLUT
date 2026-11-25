@@ -61,6 +61,8 @@ class SOHPostCalibrationTask(LightningModule):
         super().__init__()
         if method not in ("data_only", "data_physics", "physics_only"):
             raise ValueError(f"unsupported training method: {method}")
+        if not any(param.requires_grad for param in model.solution_u.parameters()):
+            raise ValueError("model.solution_u has no trainable parameters (Float LUT cannot be postcalibrated)")
         self.model = model
         self.method = method
         self.alpha, self.beta = alpha, beta
@@ -72,7 +74,6 @@ class SOHPostCalibrationTask(LightningModule):
         return self.model(batch)
 
     def on_train_epoch_start(self):
-        self.trainer.datamodule.datasets["train"].set_epoch(self.current_epoch)
         self.model.dynamical_F.eval()
 
     def _combine(self, data, physics, anchor, monotonic=None):
@@ -84,7 +85,7 @@ class SOHPostCalibrationTask(LightningModule):
         return total + self.beta * monotonic if monotonic is not None else total
 
     def _loss(self, batch):
-        zero = next(self.model.solution_u.parameters()).new_zeros(())
+        zero = torch.zeros((), device=self.device)
         data = physics = monotonic = anchor = zero
         sizes: list[int] = []
         if self.method in ("data_only", "data_physics"):
@@ -117,7 +118,7 @@ class SOHPostCalibrationTask(LightningModule):
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
         super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure=optimizer_closure)
-        if isinstance(self.model.solution_u, LUTKAN):
+        if isinstance(self.model.solution_u, LUTKAN) and self.model.solution_u.bitwidth is not None:
             projection = project_codes_(self.model.solution_u)
             self.log(
                 "train/projection_count", float(projection["projection_count"]),

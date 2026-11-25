@@ -72,7 +72,7 @@ def run_compress(
         device = settings["device"]
 
         source = initialize_model(
-            build_model(source_cfg["model"]), checkpoint, checkpoint_prefix="model.",
+            build_model(source_cfg["model"], run=run), checkpoint, checkpoint_prefix="model.",
         ).to(device)
         source.eval()
 

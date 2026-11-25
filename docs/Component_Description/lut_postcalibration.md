@@ -121,10 +121,10 @@ $\lambda_{\mathrm{anchor}}$；二者默认均为 `1.0`（设 `anchor_weight=0.0`
 | `dataloader` | `num_workers`、`pin_memory` 及 `train`/`val` 各自 `batch_size` |
 
 电池选择与 pair 抽样均采用基于 SHA256 哈希排名的确定性前缀，保证同一 `seed` 下不同 `train_battery_count`
-与不同 `label_fraction` 构成嵌套子集。选定 Train 电池后：
-- `physics` 池包含选定电池的全部无标签输入（`x1`, `x2`, `cycle_index1`, `cycle_index2`, `battery_index`）；
-- `anchor` 池为 `physics` 池内每块电池 `cycle_index1` 最早的样本（`x1`, `battery_index`, `cycle_index1`）；
-- `data` 池按 `label_fraction` 抽取完整 pair（含 `y1`, `y2`，**不使用 `mask1`/`mask2`**）。
+与不同 `label_fraction` 构成嵌套子集。`read_calibration_view` 在构建阶段利用 `battery_index` 与 `cycle_index1` 完成筛选，最终 `pools` 仅保留模型实际消费的张量列（避免每步切片搬运无用索引）：
+- `physics` 池保留选定电池的全部无标签输入对（`x1`, `x2`）；
+- `anchor` 池提取选定范围内每块电池 `cycle_index1` 最早样本的输入（`x1`）；
+- `data` 池按 `label_fraction` 抽取监督 pair（`x1`, `x2`, `y1`, `y2`，**不使用 `mask1`/`mask2`**）。
 
 限制仅作用于 Train；Val 始终保留全量原 Val 电池与全量 pair。训练时以较大池长度定每轮步数，
 较小池循环补齐；验证时各自独立顺序遍历，不重复统计小池样本，且 `physics_only` 验证不消费 `data` 池。
@@ -151,7 +151,6 @@ uv run --frozen dltrain --config-name=postcalibration/single_lut \
 
 # 单次剪枝紧凑模型后校准
 uv run --frozen dltrain --config-name=postcalibration/single_pruned \
-  calibration.model_type=compact \
   model.asset_path=runs/ASSET/asset.pt \
   data.dataset_root=data/processed/hust_battery_v001 \
   data.train_battery_count=2 data.label_fraction=0.1 \
@@ -198,9 +197,9 @@ runs/postcalibration/<name>/<id>/
 ## 7. 验证与限制
 
 - **本次已验证**：
-  - `postcalibrate`、`postcalibration/single_lut` 与 `postcalibration/single_pruned` 的 Hydra 配置组合（含 `trainer.gradient_clip_val=100.0` 与 `callbacks.model_checkpoint.monitor=val_objective`）。
-  - 在临时合成 `.npz` 数据集上，`SOHCalibrationDataModule` 对 `label_fraction=0.0` 返回 `['physics', 'anchor']`，对 `label_fraction=0.5` 返回 `['physics', 'data', 'anchor']` 且不含 `mask1`/`mask2`。
-  - `SOHPostCalibrationTask` 在 8-bit 量化 `LUTKAN` 上通过 Lightning 自动优化 `Trainer.fit`（含 `optimizer_step` 投影、`build_postcalibration_lr` 调度与 `inference_mode=false`），对 `data_only`、`data_physics`、`physics_only` 三种模式完成训练与 `val_objective` 验证。
+  - 压缩测试套件 `test_compression.py` 与 `test_compression_workflow.py` 共 31 项测试全部通过。
+  - `postcalibrate`、`postcalibration/single_lut` 与 `postcalibration/single_pruned` 的 Hydra 配置组合（已移除冗余 `calibration.model_type`，包含 `trainer.gradient_clip_val=100.0` 与 `callbacks.model_checkpoint.monitor=val_objective`）。
+  - 在合成 `.npz` 数据集上完成端到端四阶段级联闭环：`run_compress` 剪枝导出紧凑 `asset.pt` → `single_pruned` 后校准微调生成 `best.ckpt` → `run_compress` 从微调 `best.ckpt` 级联采样量化导出 8-bit LUT `asset.pt`（保留原始容器配置） → `single_lut` 对 `data_only`、`data_physics`、`physics_only` 三种模式完成训练与选模；同时验证误传无参数 Float LUT 资产时立即抛出明确 `ValueError`。
 - **未适配与已知限制**：
   - `src/soh_pylut/tests/test_postcalibration.py`、`src/soh_pylut/runners/postcalibrate.py` 与 `workflows/postcalibration/{run,prepare_views}.py` 仍依赖已移除的旧压缩/旧视图接口，尚未适配本次简化。
   - 真实 HUST 正式预算下的完整训练、多 seed 精度恢复、硬件部署及统计显著性均未在本轮验证。

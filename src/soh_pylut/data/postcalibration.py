@@ -9,8 +9,6 @@ import torch
 from lightning.pytorch import LightningDataModule
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-from soh_pylut.utils.io import write_yaml
-
 from .views import read_calibration_view
 
 
@@ -61,7 +59,7 @@ class CalibrationBatches(Dataset):
 
 
 class CalibrationStepSampler(Sampler):
-    """将 epoch 随索引发送到 worker。"""
+    """将 epoch 随索引发送到 worker（Lightning 每轮自动调用 set_epoch）。"""
 
     def __init__(self, dataset: CalibrationBatches):
         self.dataset = dataset
@@ -95,7 +93,6 @@ class SOHCalibrationDataModule(LightningDataModule):
         self.seed = seed
         self.options = dict(dataloader)
         self.datasets: dict[str, CalibrationBatches] = {}
-        self.manifests: dict[str, Any] = {}
 
     def setup(self, stage: str | None = None) -> None:
         if stage == "test":
@@ -103,23 +100,19 @@ class SOHCalibrationDataModule(LightningDataModule):
         if self.datasets:
             return
         for role in ("train", "val"):
-            pools, manifest = read_calibration_view(
+            pools = read_calibration_view(
                 self.dataset_root,
                 role,
                 label_fraction=self.label_fraction,
                 train_battery_count=self.train_battery_count,
                 seed=self.seed,
             )
-            self.manifests[role] = manifest
             self.datasets[role] = CalibrationBatches(
                 pools,
                 self.options[role]["batch_size"],
                 training=(role == "train"),
                 seed=self.seed,
             )
-
-    def export_views(self, directory: Path) -> None:
-        write_yaml(directory / "views.yaml", self.manifests)
 
     def _loader(self, role: str) -> DataLoader:
         options = {k: v for k, v in self.options.items() if k not in ("train", "val", "test")}
