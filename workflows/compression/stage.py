@@ -1,6 +1,5 @@
 from copy import deepcopy
 from datetime import UTC, datetime
-from itertools import product
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -13,7 +12,7 @@ from soh_pylut.data_build.storage import read_soh_split
 from soh_pylut.evaluation.compression import evaluate_solution
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.lut_pikan import LUTKAN
-from soh_pylut.runners.compress import run_compress
+from soh_pylut.runners.matrix import run_matrix
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.runtime.paths import resolve_path
 from soh_pylut.utils.config import compose_config, to_plain_dict
@@ -47,41 +46,39 @@ def run_compression_grid_stage(
     repository: RepositoryContext,
     output: Path,
 ) -> list[dict[str, Any]]:
-    """阶段一：按网格组合批量执行 run_compress，汇总产出资产清单。"""
+    """阶段一：加载具名压缩矩阵配置并交由 run_matrix 执行，汇总产出资产清单。"""
     index_path = output / "compressed_models.yaml"
     if index_path.is_file():
         return read_yaml(index_path)["models"]
 
-    grid = cfg["grid"]
-    runs_dir = output / "compression_runs"
-    models: list[dict[str, Any]] = []
+    matrix_cfg = to_plain_dict(compose_config(
+        repository.root / "configs",
+        config_name=cfg["matrix_config"],
+        overrides=cfg.get("overrides", []),
+    ))["matrix"]
+    matrix_cfg["fixed_overrides"] = [
+        *matrix_cfg.get("fixed_overrides", []),
+        f"run.path={output / 'compression_runs'}",
+        f"source.checkpoint={cfg['source_checkpoint']}",
+        f"compression.device={cfg['device']}",
+    ]
 
-    for retention, resolution, bitwidth in product(
-        grid["retention"], grid["resolution"], grid["bitwidth"],
-    ):
-        bit_str = "null" if bitwidth is None else str(bitwidth)
+    matrix_res = run_matrix(matrix_cfg, context=repository, resume_dir=output / "matrix")
+
+    models: list[dict[str, Any]] = []
+    for record in matrix_res["records"]:
+        params = record["params"]
+        retention = params["compression.retention_percentage"]
+        resolution = params["compression.resolution"]
+        bitwidth = params["compression.quantization_bit"]
         tag = f"M{retention:g}_R{resolution}_B{'float' if bitwidth is None else bitwidth}"
-        task_cfg = to_plain_dict(compose_config(
-            repository.root / "configs",
-            config_name=cfg["task_config"],
-            overrides=[
-                f"run.path={runs_dir}",
-                f"run.experiment={tag}",
-                f"source.checkpoint={cfg['source_checkpoint']}",
-                f"compression.device={cfg['device']}",
-                f"compression.retention_percentage={retention}",
-                f"compression.resolution={resolution}",
-                f"compression.quantization_bit={bit_str}",
-            ],
-        ))
-        res = run_compress(task_cfg, context=repository)
         models.append({
             "tag": tag,
             "retention": retention,
             "resolution": resolution,
             "bitwidth": bitwidth,
-            "run_dir": res["run_dir"],
-            "asset": res["asset"],
+            "run_dir": record["run_dir"],
+            "asset": record["artifact"],
         })
 
     write_yaml(index_path, {"models": models})

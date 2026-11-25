@@ -4,13 +4,10 @@ workflow:
   output_dir: runs/workflows/compression
 
 compress:
-  task_config: compress
+  matrix_config: matrix/soh_compression
   source_checkpoint: runs/soh_pikan/20261122T062017573661Z-34720fb5/checkpoints/best.ckpt
   device: cpu
-  grid:
-    retention: [12.5, 25.0, 50.0, 75.0, 100.0]
-    resolution: [2, 4, 8, 16, 32, 64, 128]
-    bitwidth: [null, 4, 8, 16]
+  overrides: []
 
 evaluation:
   split: val

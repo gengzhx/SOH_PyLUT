@@ -35,9 +35,10 @@
 | `src/soh_pylut/evaluation/compression.py`             | 复用 SOHRegressionMetric 的样本指标及数值诊断          |
 | `src/soh_pylut/runners/compress.py`                   | 读取训练快照，执行一次剪枝/采样/量化，保存最终资产；不评价 |
 | `workflows/compression/run.py`                        | CLI/Python 入口，串联网格转换与统一评价 |
-| `workflows/compression/stage.py`                      | 快照与阶段级续跑、网格展开、资产索引、评价表格 |
+| `workflows/compression/stage.py`                      | 快照与阶段级续跑、加载矩阵配置调用 `run_matrix`、资产索引、评价表格 |
 | `configs/compress.yaml`、`configs/compression/soh_pikan.yaml` | 一次转换的默认配置及具名配方 |
-| `configs/workflow/soh_compression.yaml`              | 阶段配置：源 checkpoint、M/R/B 网格、设备及评价角色 |
+| `configs/matrix/soh_compression.yaml`                 | 压缩阶段复用的具名矩阵配置（M/R/B 网格与 `compress` 入口） |
+| `configs/workflow/soh_compression.yaml`              | 阶段配置：源 checkpoint、`matrix_config`、设备及评价角色 |
 | `configs/experiment/soh_compression.yaml`             | 另行声明的压缩 HPO job；目标配方尚缺，不是 workflow 的依赖 |
 | `configs/model/soh_asset.yaml`                        | 通过 `asset_path` 直接重建自包含 `.pt` 压缩资产的模型配置 |
 | `configs/postcalibration/single_pruned.yaml`          | 独立剪枝微调/后校准配方，通过 `dltrain` 启动           |
@@ -180,16 +181,18 @@ runner 尝试写入失败或中断结果，原异常继续传播；源 checkpoin
 ### 网格与统一评价
 
 `run_compression_workflow(cfg, *, context=None, resume_dir=None)` 读取
-`workflow/soh_compression` 结构。`compress.task_config` 指向单次操作配置，
-`compress.source_checkpoint`、`compress.device` 和 `compress.grid.{retention,resolution,bitwidth}`
-由阶段映射到每次转换。`null` 位宽表示 Float，标签形如 `M25_R2_Bfloat` 或 `M25_R2_B4`。
-转换分块与 `limits.train_pairs` 仍归单次配方；需要调整时用 `compress.task_config` 选择具名配方，
-不能把单次配方的覆盖项直接传给 workflow。
+`workflow/soh_compression` 结构。阶段一通过 `compress.matrix_config`（默认
+`matrix/soh_compression`）与 `compress.overrides` 加载 `configs/matrix/soh_compression.yaml`
+定义的 M/R/B 网格，并将 `compress.source_checkpoint`、`compress.device` 注入后交给通用
+`run_matrix` 执行（也可直接通过 `dlmatrix --config-name=matrix/soh_compression` 单独运行）。
+`null` 位宽表示 Float，标签形如 `M25_R2_Bfloat` 或 `M25_R2_B4`。
+转换分块与 `limits.train_pairs` 仍归单次配方 `configs/compress.yaml`。
 
 ```text
 runs/workflows/compression/<workflow.name>/<id>/
 ├── config.yaml
-├── compression_runs/<tag>/<id>/   # 每个组合的单次转换目录
+├── matrix/                       # run_matrix 运行目录（支持逐组合断点续跑）
+├── compression_runs/             # 每个组合的单次转换目录
 ├── compressed_models.yaml        # 全部组合完成后写入 models 列表
 └── evaluation/
     ├── summary.csv
@@ -205,8 +208,8 @@ MAE/MAPE/MSE/RMSE/count，以及可用的活动边数和部署张量字节数；
 返回值包含 `status`、`output_dir`、`model_count`、`summary_csv` 和 `summary_yaml`。
 
 `--resume` 重读原目录的 `config.yaml`，不应用新配置或覆盖。存在
-`compressed_models.yaml` 时直接复用索引并重做评价；索引不存在时从头执行整个网格，
-不扫描部分资产，不做逐组合续跑。续跑评价仍需原训练快照、数据版本和索引中的资产路径可用。
+`compressed_models.yaml` 时直接复用索引并重做评价；索引不存在时通过 `run_matrix`
+复用 `matrix/` 下的 `experiment_result.yaml` 按组合断点续跑剩余转换。续跑评价仍需原训练快照、数据版本和索引中的资产路径可用。
 工作流不自动归档到 `record/`。
 
 成本区分逻辑位宽、实际编码容器、运行时 float32 latent、域/scale、图索引、
@@ -220,8 +223,8 @@ MAE/MAPE/MSE/RMSE/count，以及可用的活动边数和部署张量字节数；
 ```bash
 uv run --frozen python workflows/compression/run.py \
   compress.source_checkpoint=runs/soh_pikan/TRAIN_RUN/checkpoints/best.ckpt \
-  'compress.grid.retention=[100.0]' 'compress.grid.resolution=[2]' \
-  'compress.grid.bitwidth=[null,4,8,16]' evaluation.max_pairs=128
+  'compress.overrides=["matrix.grids.compression.retention_percentage=[100.0]","matrix.grids.compression.resolution=[2]","matrix.grids.compression.quantization_bit=[null,4,8,16]"]' \
+  evaluation.max_pairs=128
 ```
 
 入口支持 `--config-name`、`--resume` 和 Hydra 覆盖，不提供 `--validate-only`。

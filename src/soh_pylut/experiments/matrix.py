@@ -32,12 +32,25 @@ def _normalize_grids(grids: Mapping[str, Sequence[Any]] | Sequence[Mapping[str, 
     return list(grids)
 
 
-def _iter_grid_combos(grids: Sequence[Mapping[str, Sequence[Any]]]) -> list[dict[str, Any]]:
+def _flatten_grid(grid: Mapping[str, Any], prefix: str = "") -> dict[str, Sequence[Any]]:
+    """将嵌套的网格字典展平为点号分隔的 Hydra 路径键。"""
+    flat: dict[str, Sequence[Any]] = {}
+    for key, value in grid.items():
+        path = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, Mapping):
+            flat.update(_flatten_grid(value, path))
+        else:
+            flat[path] = value
+    return flat
+
+
+def _iter_grid_combos(grids: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """展开多个子网格的笛卡尔积并集，按完整参数签名去重（保持首次出现顺序）。"""
     combos: list[dict[str, Any]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
 
-    for grid in grids:
+    for raw_grid in grids:
+        grid = _flatten_grid(raw_grid)
         if not grid:
             signature: tuple[tuple[str, str], ...] = ()
             if signature not in seen:

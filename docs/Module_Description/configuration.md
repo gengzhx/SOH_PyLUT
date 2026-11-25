@@ -60,6 +60,7 @@ HPO → run_hpo → 任务配方 + trial 参数覆盖 → run_train / run_compre
 | 模型压缩   | `configs/compress.yaml`      | `configs/compression/<方案名>.yaml`   |
 | 后校准阶段 | `configs/postcalibrate.yaml` | `configs/postcalibration/<方案名>.yaml` |
 | 实验编排   | `configs/experiment.yaml`    | `configs/experiment/<方案名>.yaml`    |
+| 矩阵执行   | `configs/matrix.yaml`        | `configs/matrix/<方案名>.yaml`        |
 | 超参数搜索 | `configs/hpo.yaml`           | `configs/hpo/<方案名>.yaml`           |
 | 跨阶段编排 | 无统一主配置；由 workflow 引用各阶段方案 | `configs/workflow/<工作流名>.yaml` |
 

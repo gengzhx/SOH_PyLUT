@@ -140,9 +140,7 @@ def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypat
         config_name="workflow/soh_compression",
         overrides=[
             f"compress.source_checkpoint={checkpoint.relative_to(context.root)}",
-            "compress.grid.retention=[25.0]",
-            "compress.grid.resolution=[2]",
-            "compress.grid.bitwidth=[null,4]",
+            'compress.overrides=["matrix.grids.compression.retention_percentage=[25.0]","matrix.grids.compression.resolution=[2]","matrix.grids.compression.quantization_bit=[null,4]"]',
             "evaluation.oracle_samples=2",
             "evaluation.max_pairs=6",
         ],
