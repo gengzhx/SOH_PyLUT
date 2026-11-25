@@ -1,0 +1,41 @@
+run:
+  name: soh_deploy
+  path: runs/deployment
+
+source:
+  asset_path: null
+  checkpoint: null
+  tag: null
+
+targets: [rp2040, esp32s3]
+
+timing:
+  input_count: 8
+  input_seed: 42
+  warmup_iters: 2
+  repeats: 5
+  inner_iters: 4
+
+host:
+  enabled: true
+  benchmark_pytorch: true
+
+build:
+  enabled: true
+  enable_display: true
+  measure_empty_baseline: true
+  platformio_core_dir: null
+  jobs: 2
+
+wokwi:
+  enabled: false
+  timeout_ms: 15000
+  cli: null
+
+hardware:
+  enabled: false
+  target: null
+  port: null
+  baud: 115200
+  timeout_s: 60.0
+  upload: true

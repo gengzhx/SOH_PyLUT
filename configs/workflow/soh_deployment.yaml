@@ -1,0 +1,44 @@
+# @package _global_
+workflow:
+  name: soh_deployment
+  output_dir: runs/workflows/deployment
+
+# 资产来源：可传入 calibrated_models.yaml 或 compressed_models.yaml
+compression_index: null
+calibrated_index: null
+source_checkpoint: null        # 可选：纳入原始稠密 PIKAN 基线
+include_float_lut: false       # 是否纳入 35 个 Float LUT 对照
+include_compact: false         # 是否纳入 5 个仅剪枝 CompactKAN 对照
+
+# 默认开启小规模冒烟筛选（避免意外耗尽 Wokwi 免费月度配额）；全量 105 配置时设为 null
+smoke_tags:
+  - M12.5_R2_B4
+  - M25_R16_B8
+  - M100_R128_B16
+
+targets: [rp2040, esp32s3]
+steps: [export_and_host, build_and_size, summarize]
+
+timing:
+  input_count: 8
+  input_seed: 42
+  warmup_iters: 2
+  repeats: 5
+  inner_iters: 4
+
+build:
+  enable_display: true
+  measure_empty_baseline: true
+  platformio_core_dir: null
+  jobs: 4
+
+wokwi:
+  timeout_ms: 15000
+  cli: null
+
+hardware:
+  target: null
+  port: null
+  baud: 115200
+  timeout_s: 60.0
+  upload: true

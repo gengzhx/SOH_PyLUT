@@ -22,6 +22,7 @@ OPERATIONS = {
     "compress": ("soh_pylut.runners.compress", "run_compress"),
     "experiment": ("soh_pylut.runners.experiment", "run_experiment"),
     "matrix": ("soh_pylut.runners.matrix", "run_matrix"),
+    "deploy": ("soh_pylut.runners.deploy", "run_deploy"),
 } #命令路由映射表,将各个业务操作的字符串别名，映射为对应的 (模块导入路径, 目标执行函数名) 元组
 
 
@@ -52,6 +53,11 @@ def run_experiment(cfg: Any | None = None):
 def run_matrix(cfg: Any | None = None):
     """组合矩阵配置，并展开执行实验矩阵。"""
     return _run("matrix", cfg)
+
+
+def deploy(cfg: Any | None = None):
+    """执行单模型 MCU 部署、体积统计与推理速度评测。"""
+    return _run("deploy", cfg)
 
 
 

@@ -49,6 +49,7 @@
 | [baseline_experiment.md](Component_Description/baseline_experiment.md) | `workflows/baseline/{run,stage}.py`、`configs/workflow/soh_baseline.yaml`、`evaluation/{evaluator,trajectory,knee}.py` | HUST 损失权重搜索、独立 seed 训练及续跑，搜索与训练分别汇总最佳 checkpoint 的回归和拐点指标 |
 | [model_compression.md](Component_Description/model_compression.md) | `compression/`、活动边/紧凑/LUT 模型、`evaluation/compression.py`、`runners/compress.py`、`workflows/compression/{run,stage}.py`、`configs/workflow/soh_compression.yaml` | 单次无训练转换、活动边可达剪枝、整域 Float/B4/B8/B16、资产格式、网格和阶段级续跑、统一评价 |
 | [lut_postcalibration.md](Component_Description/lut_postcalibration.md) | `data/{views,postcalibration}.py`、`tasks/postcalibration_task.py`、`evaluation/postcalibration.py`、`workflows/postcalibration/{common,run_grid,run_budget,run_evaluate}.py`、`configs/postcalibrate.yaml`、`configs/matrix/soh_postcalibration_*.yaml`、`configs/workflow/soh_postcalibration_*.yaml` | 单次剪枝与量化校准、统一三池加载、三步矩阵后校准脚本（105 配置遍历、电池数/标签比例预算、Val/Test 统一评价与导出） |
+| [mcu_deployment.md](Component_Description/mcu_deployment.md) | `deployment/`、`runners/deploy.py`、`evaluation/deployment.py`、`workflows/deployment/{run,stage}.py`、`configs/deploy.yaml`、`configs/workflow/soh_deployment.yaml` | 四类模型 C 导出、B4 nibble 打包、三级 MCU 体积核算、宿主机/Wokwi/本地硬件（RP2040 ST7789 + ESP32-S3 SSD1306）测速与 105 配置批量编排 |
 
 同一数据流程或紧密关联的组件可以集中说明，
 不要求为每个源码文件建立独立文档。

@@ -17,6 +17,8 @@ dependencies = [
     "omegaconf>=2.3.1",
     "optuna>=4.9.0",
     "pandas>=2.3.3",
+    "platformio>=6.1.18",
+    "pyserial>=3.5",
     "pytest>=9.1.0",
     "scikit-learn>=1.9.0",
     "tqdm>=4.68.3",
@@ -28,6 +30,7 @@ dltrain = "soh_pylut.cli:train"
 dlrun = "soh_pylut.cli:run_experiment"
 dlhpo = "soh_pylut.cli:run_hpo"
 dlmatrix = "soh_pylut.cli:run_matrix"
+dldeploy = "soh_pylut.cli:deploy"
 
 [build-system]
 requires = ["uv_build>=0.11.6,<0.12.0"]

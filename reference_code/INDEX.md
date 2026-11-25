@@ -141,6 +141,13 @@
 | `src/kernels/lut_math.py` | `dbd98ff9265014def17fa367b7c5a5c2f8b1756a8c91fdb4bf1206681aec1503` |
 | `src/kernels/lut_backend_reference.py` | `85996638ebe91e3d9e04533a4e90accbfe1049caccb2bf9059a5fd0cfcc1e670` |
 
+### `external-mcu-deployment` — PhyLUT-SOH R32-S08 与开发板显示硬件参考
+
+- 本地路径：`reference_code/external/PhyLUT-SOH`（R32-S08）、`reference_code/external/pico_1.3inch`、`reference_code/external/xiaozhi_avatar_esp32s3-main`
+- 主要能力：PlatformIO 增量构建与 Wokwi 代理桥接（R32-S08）；RP2040 `TK013F0320` 1.3" ST7789 SPI1 引脚定义（`pico_1.3inch`）；`XH-S3E-AI_V1.0` ESP32-S3-N16R8 与 SSD1306 `GPIO41/42` 引脚与镜像定义（`xiaozhi_avatar_esp32s3-main`）。
+- 许可证：`PhyLUT-SOH` 为 `UNKNOWN`；`xiaozhi_avatar_esp32s3-main` 与 `pico_1.3inch` 均参考引脚与初始化序列，固件驱动为本项目独立实现。
+- 推荐参考模块：`src/soh_pylut/deployment/`、`workflows/deployment/`。
+
 ## 条目模板
 
 下列字段全部必填；信息尚未确认时必须明确填写 `UNKNOWN` 或 `PENDING`，不得留空。
