@@ -1,0 +1,19 @@
+# @package _global_
+workflow:
+  name: soh_postcalibration_grid
+  output_dir: runs/workflows/postcalibration
+
+compression_index: ???   # 上游 compressed_models.yaml 路径
+dataset_root: data/processed/hust_battery_v001
+
+matrix:
+  config_name: matrix/soh_postcalibration_grid
+  overrides: []
+
+evaluation:
+  enabled: true
+  splits: [val]
+  device: cpu
+  batch_size: 512
+  oracle_samples: 64
+  max_pairs: null

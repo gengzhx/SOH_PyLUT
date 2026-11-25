@@ -1,0 +1,16 @@
+# @package _global_
+workflow:
+  name: soh_postcalibration_eval
+  output_dir: runs/workflows/postcalibration
+
+dataset_root: data/processed/hust_battery_v001
+compression_index: ???         # compressed_models.yaml（提供未校准量化 LUT 与 Float LUT 参照）
+calibrated_indices: []         # 待合并评价的 calibrated_models.yaml 路径列表
+include_float_lut: true
+
+evaluation:
+  splits: [val, test]
+  device: cpu
+  batch_size: 512
+  oracle_samples: 64
+  max_pairs: null

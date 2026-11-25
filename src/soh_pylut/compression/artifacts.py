@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from soh_pylut.modeling.compact_pikan import CompactKAN
+from soh_pylut.modeling.loading import initialize_model
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.utils.io import ensure_dir
 
@@ -114,3 +115,14 @@ def load_model_asset(
     model._container_cfg = container_cfg
     model.load_state_dict(payload["state_dict"], strict=True)
     return model.to(device)
+
+
+def export_calibrated_asset(
+    source_asset: str | Path,
+    checkpoint_path: str | Path,
+    target_path: str | Path,
+) -> Path:
+    """从源压缩资产重建结构、加载校准 checkpoint 并导出单文件量化/紧凑资产。"""
+    model = load_model_asset(source_asset, device="cpu")
+    initialize_model(model, checkpoint_path, checkpoint_prefix="model.")
+    return save_model_asset(target_path, model, {})

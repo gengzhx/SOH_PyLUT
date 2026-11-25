@@ -6,4 +6,4 @@ matrix:
   config_name: training/soh_mlp
   fixed_overrides: []
   items: []
-  grids: {}
+  grids: null

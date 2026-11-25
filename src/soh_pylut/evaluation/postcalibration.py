@@ -1,5 +1,8 @@
-"""冻结后校准资产的完整回归、逐电池拐点、数值诊断及配对变化。"""
+"""后校准资产的统一回归、逐电池拐点、数值诊断、表示成本与多 seed 汇总评价。"""
 
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -7,8 +10,11 @@ import numpy as np
 import torch
 
 from soh_pylut.compression.artifacts import load_model_asset
+from soh_pylut.compression.cost import representation_cost
 from soh_pylut.data_build.storage import read_soh_split
-from soh_pylut.utils.io import file_hashe, read_yaml, write_csv, write_yaml
+from soh_pylut.modeling.compact_pikan import CompactKAN
+from soh_pylut.modeling.lut_pikan import LUTKAN
+from soh_pylut.utils.io import write_csv, write_yaml
 
 from .compression import evaluate_solution
 from .evaluator import merge_trajectory_parts
@@ -17,134 +23,168 @@ from .trajectory import aggregate_seed_metrics, summarize_trajectories_by_batter
 
 METRICS = ("mae", "mape", "mse", "rmse", "knee_error_percent")
 IDENTITY_FIELDS = (
-    "id", "source_id", "group", "seed", "method", "profile",
-    "label_unit", "label_fraction", "retention", "resolution", "bitwidth",
-    "train_battery_count", "train_battery_indices", "battery_selection_seed", "physics_scope",
+    "id",
+    "stage",
+    "source_tag",
+    "group",
+    "method",
+    "retention",
+    "resolution",
+    "bitwidth",
+    "train_battery_count",
+    "label_fraction",
+    "seed",
 )
 
 
-def evaluate_calibration_assets(
-    frozen: dict[str, Any], dataset_root: Path, output_dir: Path, *,
-    splits: list[str], device: str, batch_size: int, oracle_samples: int,
-) -> dict[str, Any]:
-    """评价完整指定角色，真实标签仅在此冻结后路径中供最终评价使用。
+def _group_key(item: Mapping[str, Any]) -> str:
+    return (
+        f"{item.get('stage', 'postcalibration')}/{item['source_tag']}/{item['method']}"
+        f"/B{item.get('train_battery_count')}/L{item.get('label_fraction')}"
+    )
 
-    x1/y1 回归与基础模型一致；拐点用完整双端点轨迹。缺失拐点沿用已有
-    true_missing=null、pred_missing=100% 协议，不按预测成功情况缩小样本。
-    """
-    outputs = {}
+
+def _summarize_telemetry(diagnostics: Mapping[str, Any]) -> dict[str, Any]:
+    rows = diagnostics.get("telemetry") or []
+    total_lookups = sum(row["lookup_count"] for row in rows)
+    total_clamps = sum(row["clamp_count"] for row in rows)
+    oracle = diagnostics.get("integer_oracle") or {}
+    return {
+        "clamp_fraction": (total_clamps / total_lookups) if total_lookups else None,
+        "code_saturation_count": sum(row["code_saturation_count"] for row in rows) if rows else None,
+        "accumulator_overflow_count": sum(row["accumulator_overflow_count"] for row in rows) if rows else None,
+        "oracle_max_abs_diff": oracle.get("maximum_absolute_difference"),
+    }
+
+
+def evaluate_postcalibration_assets(
+    models: Sequence[Mapping[str, Any]],
+    dataset_root: Path,
+    output_dir: Path,
+    *,
+    splits: Sequence[str] = ("val",),
+    device: str = "cpu",
+    batch_size: int = 512,
+    oracle_samples: int = 64,
+    max_pairs: int | None = None,
+) -> dict[str, Any]:
+    """统一加载单文件 asset.pt，在指定 split 上计算回归、拐点、诊断、成本与配对增益。"""
+    outputs: dict[str, Any] = {}
     for split in splits:
-        expected = frozen["evaluation_npz_sha256"][split]
-        if file_hashe(dataset_root / split / f"{split}.npz") != expected:
-            raise ValueError("frozen evaluation data changed")
-        arrays = read_soh_split(dataset_root, split)
-        if "battery_index" not in arrays:
-            raise ValueError("postcalibration knee evaluation requires battery_index; rebuild the dataset")
+        raw = read_soh_split(dataset_root, split)
+        arrays = {key: value[:max_pairs] for key, value in raw.items()}
+        x1 = torch.from_numpy(arrays["x1"])
+        y1 = torch.from_numpy(arrays["y1"])
+        x2 = arrays["x2"]
+
         destination = output_dir / split
-        runs, batteries = [], []
-        for member in frozen["members"]:
-            if file_hashe(member["manifest"]) != member["manifest_sha256"]:
-                raise ValueError("frozen calibration asset manifest changed")
-            model, manifest = load_model_asset(member["manifest"], device=device)
-            if manifest["weights"]["sha256"] != member["weights_sha256"]:
-                raise ValueError("frozen calibration asset weights changed")
+        runs: list[dict[str, Any]] = []
+        batteries: list[dict[str, Any]] = []
+
+        for item in models:
+            model = load_model_asset(item["asset"], device=device)
             model.eval()
             predicted, diagnostics = evaluate_solution(
-                model.solution_u, torch.from_numpy(arrays["x1"]), torch.from_numpy(arrays["y1"]),
-                batch_size=batch_size, oracle_samples=oracle_samples,
+                model.solution_u, x1, y1, batch_size=batch_size, oracle_samples=oracle_samples,
             )
-            next_predictions = []
+
+            next_preds = []
             with torch.no_grad():
-                for start in range(0, len(predicted), batch_size):
-                    next_predictions.append(model.solution_u(
-                        torch.from_numpy(arrays["x2"][start:start + batch_size]).to(device)
-                    ).cpu())
+                for start in range(0, len(x2), batch_size):
+                    batch_x2 = torch.from_numpy(x2[start : start + batch_size]).to(device)
+                    next_preds.append(model.solution_u(batch_x2).cpu())
+
             count = len(predicted)
             trajectories = merge_trajectory_parts([{
                 "battery_index": np.tile(arrays["battery_index"], 2),
                 "cycle_index": np.concatenate((arrays["cycle_index1"], arrays["cycle_index2"])),
                 "y_true": np.concatenate((arrays["y1"], arrays["y2"])).reshape(-1),
-                "y_pred": np.concatenate((predicted.numpy(), torch.cat(next_predictions).numpy())).reshape(-1),
+                "y_pred": np.concatenate((predicted.numpy(), torch.cat(next_preds).numpy())).reshape(-1),
                 "in_regression": np.concatenate((np.ones(count, dtype=bool), np.zeros(count, dtype=bool))),
             }])
-            identity = {key: member[key] for key in IDENTITY_FIELDS}
-            identity["split"] = split
-            calibration = manifest.get("provenance", {}).get("calibration", {}) if member["method"] != "none" else {}
-            views = calibration.get("views", {})
-            anchor = calibration.get("physical_anchor", {})
             per_battery = summarize_trajectories_by_battery(trajectories)
             eligible = [row["knee_error_percent"] for row in per_battery if row["knee_error_percent"] is not None]
-            prediction_path = destination / "predictions" / f"{member['id']}.csv"
-            write_csv(prediction_path, [
-                {key: values[index].item() for key, values in trajectories.items()}
-                for index in range(len(trajectories["y_true"]))
-            ])
+
+            cost = (
+                representation_cost(model.solution_u)
+                if isinstance(model.solution_u, (CompactKAN, LUTKAN))
+                else {}
+            )
+            group = item.get("group") or _group_key(item)
+            identity = {
+                **{key: item.get(key) for key in IDENTITY_FIELDS},
+                "group": group,
+                "split": split,
+            }
+
             batteries.extend({**identity, **row} for row in per_battery)
             runs.append({
-                **identity, **diagnostics["metrics"],
+                **identity,
+                **diagnostics["metrics"],
                 "knee_error_percent": float(np.mean(eligible)) if eligible else None,
-                "battery_count": len(per_battery), "knee_eligible_count": len(eligible),
+                "battery_count": len(per_battery),
+                "knee_eligible_count": len(eligible),
                 "true_knee_missing_count": sum(row["knee_status"] == "true_missing" for row in per_battery),
                 "pred_knee_missing_count": sum(row["knee_status"] == "pred_missing" for row in per_battery),
-                "deployment_tensor_bytes": manifest["cost"]["deployment_tensor_bytes"],
-                "parameter_count": sum(parameter.numel() for parameter in model.solution_u.parameters()),
-                "table_entries": manifest["cost"].get("table_entries"),
-                "train_unique_label_count": views.get("train", {}).get("unique_label_count", 0),
-                "train_data_battery_count": len(views.get("train", {}).get("data_battery_indices", [])),
-                "train_physics_battery_count": len(views.get("train", {}).get("physics_battery_indices", [])),
-                "val_unique_label_count": views.get("val", {}).get("unique_label_count", 0),
-                "anchor_soh": anchor.get("target_soh"), "anchor_weight": anchor.get("weight"),
-                "train_anchor_count": views.get("train", {}).get("physical_anchor", {}).get("count", 0),
-                "val_anchor_count": views.get("val", {}).get("physical_anchor", {}).get("count", 0),
-                "optimizer_updates": calibration.get("optimizer_updates", 0),
-                "completed_epochs": calibration.get("completed_epochs", 0),
-                "training_wall_seconds": calibration.get("training_wall_seconds", 0.0),
-                "manifest": member["manifest"], "predictions": str(prediction_path),
+                **_summarize_telemetry(diagnostics),
+                "active_edge_count": cost.get("active_edge_count"),
+                "table_entries": cost.get("table_entries"),
+                "deployment_tensor_bytes": cost.get("deployment_tensor_bytes"),
+                "parameter_count": sum(p.numel() for p in model.solution_u.parameters()),
+                "asset": str(item["asset"]),
+                "run_dir": item.get("run_dir"),
+                "checkpoint": item.get("checkpoint"),
             })
-            write_yaml(destination / "diagnostics" / f"{member['id']}.yaml", {
-                **identity, "cost": manifest["cost"], **diagnostics,
-            })
-            write_csv(destination / "runs.csv", runs)
-            write_csv(destination / "per_battery_metrics.csv", batteries)
-        baseline = {row["source_id"]: row for row in runs if row["method"] == "none"}
-        comparisons = []
+
+        write_csv(destination / "runs.csv", runs)
+        write_csv(destination / "per_battery_metrics.csv", batteries)
+
+        baseline = {row["source_tag"]: row for row in runs if row["method"] == "none"}
+        comparisons: list[dict[str, Any]] = []
         for row in runs:
-            if row["method"] == "none":
+            if row["method"] in ("none", "float_lut"):
                 continue
-            reference = baseline[row["source_id"]]
+            ref = baseline.get(row["source_tag"])
+            if ref is None:
+                continue
             comparisons.append({
-                **{key: row[key] for key in IDENTITY_FIELDS}, "split": split,
-                "reference_id": reference["id"],
+                **{key: row[key] for key in IDENTITY_FIELDS},
+                "split": split,
+                "reference_id": ref["id"],
                 **{
                     f"{metric}_delta": (
-                        row[metric] - reference[metric]
-                        if row[metric] is not None and reference[metric] is not None else None
+                        row[metric] - ref[metric]
+                        if row[metric] is not None and ref[metric] is not None
+                        else None
                     )
                     for metric in METRICS
                 },
             })
         if comparisons:
             write_csv(destination / "comparisons.csv", comparisons)
+
         summaries = aggregate_seed_metrics(runs, group_key="group")
         descriptors = {
             row["group"]: {
-                key: row[key] for key in (*IDENTITY_FIELDS, "anchor_soh", "anchor_weight")
+                key: row[key]
+                for key in IDENTITY_FIELDS
                 if key not in ("id", "group", "seed")
             }
             for row in runs
         }
         summaries = [{**descriptors[row["group"]], **row} for row in summaries]
         write_csv(destination / "summary.csv", summaries)
+
         summary = {
-            "schema_version": "soh-postcalibration-evaluation-v1",
-            "split": split, "regression_view": "x1_y1",
-            "regression_unit": "soh_fraction", "mape_unit": "fraction",
-            "knee_error_unit": "percent_of_observed_cycle_span",
-            "trajectory_view": "deduplicated_pair_endpoints_including_last_x2",
-            "knee_aggregation": "battery_equal_within_seed_then_seed_equal",
-            "delta_convention": "calibrated_minus_uncalibrated",
-            "seed_scope": "calibration_randomness_for_each_explicit_source_and_battery_selection",
-            "runs": runs, "groups": summaries,
+            "schema_version": "soh-postcalibration-evaluation-v2",
+            "split": split,
+            "model_count": len(runs),
+            "group_count": len(summaries),
+            "runs_csv": str(destination / "runs.csv"),
+            "summary_csv": str(destination / "summary.csv"),
+            "per_battery_csv": str(destination / "per_battery_metrics.csv"),
+            "comparisons_csv": str(destination / "comparisons.csv") if comparisons else None,
+            "groups": summaries,
         }
         write_yaml(destination / "summary.yaml", summary)
         outputs[split] = summary

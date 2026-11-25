@@ -1,8 +1,0 @@
-# configs/workflow/soh_postcalibration.yaml
-# @package _global_
-workflow:
-  name: soh_pikan_postcalibration
-
-calibrate:
-  config_name: postcalibration/soh_pikan
-  overrides: []
