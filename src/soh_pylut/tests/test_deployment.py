@@ -318,3 +318,57 @@ def test_rp2040_hardware_handshake_and_batch_reboot(tmp_path: Path, monkeypatch)
     assert res["latency_median_us"] == pytest.approx(150.0)
     assert events == ["enter_bootsel", "flash_uf2", "wait_port", "capture:/dev/ttyACM0", "enter_bootsel"]
     assert (cdir / "hardware_result.json").is_file()
+
+
+def test_esp32s3_esptool_fast_flash(tmp_path: Path, monkeypatch):
+    from soh_pylut.deployment import hardware as hw
+
+    cdir = tmp_path / "case_esp32s3"
+    cdir.mkdir()
+    for fname in ("bootloader.bin", "partitions.bin", "firmware.bin"):
+        (cdir / fname).write_bytes(b"ESP32")
+    (cdir / "flasher_args.json").write_text(
+        json.dumps({
+            "flash_files": {"0x0": "bootloader.bin", "0x8000": "partitions.bin", "0x10000": "firmware.bin"},
+            "flash_settings": {"flash_mode": "dio", "flash_freq": "80m", "flash_size": "16MB"},
+        }),
+        encoding="utf-8",
+    )
+    (cdir / "meta.json").write_text(
+        json.dumps({"case_id": "esp_case", "payload_sha256": "cafebabe"}),
+        encoding="utf-8",
+    )
+
+    recorded_cmds: list[list[str]] = []
+
+    class FakeProc:
+        returncode = 0
+        stdout = "Hash of data verified."
+        stderr = ""
+
+    monkeypatch.setattr(hw, "find_esptool_script", lambda core_dir=None: "/tmp/esptool.py")
+    monkeypatch.setattr(hw, "_wait_for_port", lambda preferred, timeout_s=20.0: "/dev/ttyACM0")
+    monkeypatch.setattr(hw.subprocess, "run", lambda cmd, **kwargs: (recorded_cmds.append(list(cmd)), FakeProc())[1])
+    monkeypatch.setattr(hw.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        hw,
+        "_capture_serial",
+        lambda port, *, baud, case_id, done_marker, timeout_s, on_progress=None: (
+            f'SOH_MCU_JSON:{{"schema_version":"soh-mcu-serial-v1","case_id":"{case_id}","target":"esp32s3",'
+            f'"raw_total_us":[300,320,310],"expected_max_abs":0.0,"overflow_count":0,"nonfinite_count":0}}\n'
+            f"{done_marker}\n"
+        ),
+    )
+
+    res = hw.upload_and_capture_hardware(
+        cdir,
+        target="esp32s3",
+        repeats=3,
+        inner_iters=2,
+        input_count=4,
+        upload=True,
+    )
+    assert res["status"] == "SUCCESS"
+    assert res["latency_median_us"] == pytest.approx(38.75)
+    assert recorded_cmds and "/tmp/esptool.py" in recorded_cmds[0]
+    assert "0x10000" in recorded_cmds[0]

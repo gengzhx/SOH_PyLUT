@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -219,6 +220,67 @@ def _flash_rp2040_firmware(
     return False, "no available RP2040 flash method (no mounted RPI-RP2, picotool, or pio)"
 
 
+def find_esptool_script(core_dir: Path | None = None) -> str | None:
+    """查找 PlatformIO tool-esptoolpy 包中的 esptool.py。"""
+    pio_core = core_dir or Path.home() / ".platformio"
+    candidate = pio_core / "packages" / "tool-esptoolpy" / "esptool.py"
+    if candidate.is_file():
+        return str(candidate)
+    return shutil.which("esptool.py") or shutil.which("esptool")
+
+
+def _flash_esp32s3_firmware(
+    cdir: Path,
+    *,
+    port: str,
+    pio_cmd: str | None,
+    core_dir: Path,
+) -> tuple[bool, str]:
+    """优先使用 case_dir 中的 flasher_args.json + esptool.py 直刷 ESP32-S3，避免批量模式下重复编译。"""
+    flasher_args_path = cdir / "flasher_args.json"
+    esptool_cmd = find_esptool_script(core_dir)
+    if flasher_args_path.is_file() and esptool_cmd:
+        args_data = json.loads(flasher_args_path.read_text(encoding="utf-8"))
+        flash_settings = args_data.get("flash_settings", {})
+        flash_files = args_data.get("flash_files", {})
+        cmd = [sys.executable, esptool_cmd] if esptool_cmd.endswith(".py") else [esptool_cmd]
+        cmd.extend([
+            "--chip", "esp32s3",
+            "--port", port,
+            "--baud", "460800",
+            "--before", "default_reset",
+            "--after", "hard_reset",
+            "write_flash", "-z",
+            "--flash_mode", str(flash_settings.get("flash_mode", "dio")),
+            "--flash_freq", str(flash_settings.get("flash_freq", "80m")),
+            "--flash_size", str(flash_settings.get("flash_size", "16MB")),
+        ])
+        file_pairs = sorted(flash_files.items(), key=lambda kv: int(str(kv[0]), 0))
+        if all((cdir / str(fname)).is_file() for _, fname in file_pairs):
+            for offset, fname in file_pairs:
+                cmd.extend([str(offset), str(cdir / str(fname))])
+            proc = subprocess.run(cmd, cwd=str(cdir), capture_output=True, text=True, check=False)
+            (cdir / "upload.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+            if proc.returncode == 0:
+                time.sleep(1.0)
+                return True, "esptool"
+            return False, f"esptool exit {proc.returncode}; check {cdir / 'upload.log'}"
+
+    if not pio_cmd:
+        return False, "SKIPPED_PIO_UNAVAILABLE"
+
+    env = dict(os.environ)
+    env["PLATFORMIO_CORE_DIR"] = str(core_dir)
+    env["PLATFORMIO_DISABLE_PROGRESSBAR"] = "1"
+    cmd = [pio_cmd, "run", "-e", "mcu", "-t", "upload", "--upload-port", port]
+    proc = subprocess.run(cmd, cwd=str(cdir), env=env, capture_output=True, text=True, check=False)
+    (cdir / "upload.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+    if proc.returncode == 0:
+        time.sleep(1.0)
+        return True, "pio_upload"
+    return False, f"pio upload exited {proc.returncode}"
+
+
 def _wait_for_port(preferred_port: str | None, *, timeout_s: float = 20.0) -> str:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -359,28 +421,29 @@ def upload_and_capture_hardware(
                     }
                     continue
             else:
-                if not pio_cmd:
-                    return {"case_id": case_id, "status": "SKIPPED_PIO_UNAVAILABLE"}
-                if not target_port:
-                    ports = detect_serial_ports()
-                    if not ports:
-                        return {
-                            "case_id": case_id,
-                            "status": "FAILED_NO_DEVICE",
-                            "reason": "no serial port detected for hardware upload",
-                        }
-                    target_port = ports[0]
-                env = dict(os.environ)
-                env["PLATFORMIO_CORE_DIR"] = str(effective_core)
-                env["PLATFORMIO_DISABLE_PROGRESSBAR"] = "1"
-                cmd = [pio_cmd, "run", "-e", "mcu", "-t", "upload", "--upload-port", target_port]
-                proc = subprocess.run(cmd, cwd=str(cdir), env=env, capture_output=True, text=True, check=False)
-                (cdir / "upload.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
-                if proc.returncode != 0:
+                try:
+                    target_port = _wait_for_port(target_port, timeout_s=10.0)
+                except Exception as exc:
+                    last_result = {
+                        "case_id": case_id,
+                        "status": "FAILED_NO_DEVICE",
+                        "reason": str(exc),
+                        "attempt": attempt,
+                    }
+                    continue
+                ok, method_or_err = _flash_esp32s3_firmware(
+                    cdir,
+                    port=target_port,
+                    pio_cmd=pio_cmd,
+                    core_dir=effective_core,
+                )
+                if not ok:
+                    if method_or_err == "SKIPPED_PIO_UNAVAILABLE":
+                        return {"case_id": case_id, "status": "SKIPPED_PIO_UNAVAILABLE"}
                     last_result = {
                         "case_id": case_id,
                         "status": "FAILED_UPLOAD",
-                        "reason": f"pio upload exited {proc.returncode}",
+                        "reason": method_or_err,
                         "attempt": attempt,
                     }
                     continue
