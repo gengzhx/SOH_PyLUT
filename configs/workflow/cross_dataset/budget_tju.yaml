@@ -1,0 +1,23 @@
+# @package _global_
+workflow:
+  name: budget_tju
+  output_dir: runs/workflows/cross_dataset/budget
+
+dataset: TJU
+dataset_root: data/processed/tju_battery_v001
+compression_index: ???
+
+selection:
+  tags: [M25_R16_B4, M25_R16_B8, M25_R16_B16]
+
+matrix:
+  config_name: matrix/soh_postcalibration_budget
+  overrides: []
+
+evaluation:
+  enabled: true
+  splits: [val, test]
+  device: cpu
+  batch_size: 512
+  oracle_samples: 64
+  max_pairs: null

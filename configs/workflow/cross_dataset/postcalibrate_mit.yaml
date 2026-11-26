@@ -1,0 +1,24 @@
+# @package _global_
+workflow:
+  name: postcalibrate_mit
+  output_dir: runs/workflows/cross_dataset/postcalibrate
+
+dataset: MIT
+dataset_root: data/processed/mit_battery_v001
+compression_index: ???
+include_float_lut: true
+
+selection:
+  tags: null
+
+matrix:
+  config_name: matrix/soh_postcalibration_grid
+  overrides: []
+
+evaluation:
+  enabled: true
+  splits: [val, test]
+  device: cpu
+  batch_size: 512
+  oracle_samples: 64
+  max_pairs: null

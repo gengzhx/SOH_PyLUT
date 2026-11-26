@@ -1,0 +1,21 @@
+name: TJU_01
+version: tju_battery_v001
+output_root: data/processed/${dataset_build.version}
+overwrite: false
+
+seed: 42
+
+adapter:
+  _target_: soh_pylut.data_build.adapters.soh.SOHAdapter
+
+source:
+  dataset: TJU
+  root: data/interim/TJU_data
+
+# 按电池数量划分，同一电池不会跨子集。
+split:
+  train: 0.8
+  val: 0.1
+  test: 0.1
+
+statistics: {}

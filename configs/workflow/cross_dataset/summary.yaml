@@ -1,0 +1,20 @@
+# @package _global_
+workflow:
+  name: cross_dataset_summary
+  output_dir: runs/workflows/cross_dataset/summary
+
+split: test
+
+datasets:
+  HUST:
+    postcalibrate_dir: null
+    budget_dir: null
+  XJTU:
+    postcalibrate_dir: null
+    budget_dir: null
+  MIT:
+    postcalibrate_dir: null
+    budget_dir: null
+  TJU:
+    postcalibrate_dir: null
+    budget_dir: null

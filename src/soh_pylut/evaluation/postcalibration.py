@@ -18,10 +18,23 @@ from soh_pylut.utils.io import write_csv, write_yaml
 
 from .compression import evaluate_solution
 from .evaluator import merge_trajectory_parts
-from .trajectory import aggregate_seed_metrics, summarize_trajectories_by_battery
+from .trajectory import (
+    aggregate_seed_metrics,
+    summarize_trajectories_by_battery,
+    summarize_trajectory_dynamics,
+)
 
 
-METRICS = ("mae", "mape", "mse", "rmse", "knee_error_percent")
+METRICS = (
+    "mae",
+    "mape",
+    "mse",
+    "rmse",
+    "knee_error_percent",
+    "monotonicity_violation_rate",
+    "eol_bias_mean",
+    "mean_absolute_eol_bias",
+)
 IDENTITY_FIELDS = (
     "id",
     "stage",
@@ -103,7 +116,7 @@ def evaluate_postcalibration_assets(
                 "in_regression": np.concatenate((np.ones(count, dtype=bool), np.zeros(count, dtype=bool))),
             }])
             per_battery = summarize_trajectories_by_battery(trajectories)
-            eligible = [row["knee_error_percent"] for row in per_battery if row["knee_error_percent"] is not None]
+            dynamics = summarize_trajectory_dynamics(per_battery)
 
             cost = (
                 representation_cost(model.solution_u)
@@ -121,11 +134,7 @@ def evaluate_postcalibration_assets(
             runs.append({
                 **identity,
                 **diagnostics["metrics"],
-                "knee_error_percent": float(np.mean(eligible)) if eligible else None,
-                "battery_count": len(per_battery),
-                "knee_eligible_count": len(eligible),
-                "true_knee_missing_count": sum(row["knee_status"] == "true_missing" for row in per_battery),
-                "pred_knee_missing_count": sum(row["knee_status"] == "pred_missing" for row in per_battery),
+                **dynamics,
                 **_summarize_telemetry(diagnostics),
                 "active_edge_count": cost.get("active_edge_count"),
                 "table_entries": cost.get("table_entries"),
@@ -163,7 +172,11 @@ def evaluate_postcalibration_assets(
         if comparisons:
             write_csv(destination / "comparisons.csv", comparisons)
 
-        summaries = aggregate_seed_metrics(runs, group_key="group")
+        physics_advantage = build_physics_advantage_rows(runs, split=split)
+        if physics_advantage:
+            write_csv(destination / "physics_advantage.csv", physics_advantage)
+
+        summaries = aggregate_seed_metrics(runs, group_key="group", metrics=METRICS)
         descriptors = {
             row["group"]: {
                 key: row[key]
@@ -184,8 +197,81 @@ def evaluate_postcalibration_assets(
             "summary_csv": str(destination / "summary.csv"),
             "per_battery_csv": str(destination / "per_battery_metrics.csv"),
             "comparisons_csv": str(destination / "comparisons.csv") if comparisons else None,
+            "physics_advantage_csv": (
+                str(destination / "physics_advantage.csv") if physics_advantage else None
+            ),
             "groups": summaries,
         }
         write_yaml(destination / "summary.yaml", summary)
         outputs[split] = summary
     return outputs
+
+
+def build_physics_advantage_rows(
+    runs: Sequence[Mapping[str, Any]],
+    *,
+    split: str,
+) -> list[dict[str, Any]]:
+    """构造物理后校准相对纯数据校准 (data_only) 的配对优势明细表。"""
+    data_only_exact: dict[tuple[Any, ...], Mapping[str, Any]] = {}
+    data_only_by_battery: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
+    for row in runs:
+        if row.get("method") != "data_only":
+            continue
+        exact_key = (
+            row.get("stage"),
+            row.get("source_tag"),
+            row.get("train_battery_count"),
+            row.get("label_fraction"),
+            row.get("seed"),
+        )
+        data_only_exact[exact_key] = row
+        bat_key = (
+            row.get("stage"),
+            row.get("source_tag"),
+            row.get("train_battery_count"),
+            row.get("seed"),
+        )
+        data_only_by_battery.setdefault(bat_key, []).append(row)
+
+    rows: list[dict[str, Any]] = []
+    for row in runs:
+        method = row.get("method")
+        if method == "data_physics":
+            key = (
+                row.get("stage"),
+                row.get("source_tag"),
+                row.get("train_battery_count"),
+                row.get("label_fraction"),
+                row.get("seed"),
+            )
+            ref = data_only_exact.get(key)
+            refs = [ref] if ref is not None else []
+        elif method == "physics_only":
+            bat_key = (
+                row.get("stage"),
+                row.get("source_tag"),
+                row.get("train_battery_count"),
+                row.get("seed"),
+            )
+            refs = data_only_by_battery.get(bat_key, [])
+        else:
+            continue
+
+        for ref in refs:
+            rows.append({
+                **{key: row[key] for key in IDENTITY_FIELDS},
+                "split": split,
+                "reference_id": ref["id"],
+                "reference_method": ref["method"],
+                "reference_label_fraction": ref.get("label_fraction"),
+                **{
+                    f"{metric}_delta": (
+                        row[metric] - ref[metric]
+                        if row[metric] is not None and ref[metric] is not None
+                        else None
+                    )
+                    for metric in METRICS
+                },
+            })
+    return rows
