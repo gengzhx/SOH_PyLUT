@@ -12,6 +12,7 @@ wheels/
 # Test and runtime outputs
 /.pytest_cache/
 /data/
+record
 /runs/
 /mlruns/
 /mlflow.db

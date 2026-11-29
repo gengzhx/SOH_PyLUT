@@ -12,11 +12,14 @@ import pytest
 import torch
 
 from soh_pylut.compression.artifacts import export_calibrated_asset, load_model_asset
+from soh_pylut.data.views import read_calibration_view, within_battery_permutation
 from soh_pylut.experiments.matrix import expand_matrix_jobs
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.runners.components import build_model
 from soh_pylut.runners.compress import run_compress
+from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import require_repository_root
+from soh_pylut.tasks.postcalibration_task import calibration_physics_loss
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import write_yaml
 
@@ -220,3 +223,128 @@ def test_three_step_postcalibration_workflows_end_to_end(postcal_repo):
         assert Path(split_summary["summary_csv"]).is_file()
         assert Path(split_summary["comparisons_csv"]).is_file()
         assert Path(split_summary["per_battery_csv"]).is_file()
+
+
+def test_within_battery_permutation_preserves_batteries_and_breaks_order():
+    battery_index = np.array([0, 0, 0, 0, 1, 2, 2, 3, 3, 3], dtype=np.int64)
+    perm = within_battery_permutation(battery_index, seed=7, role="train")
+
+    assert np.array_equal(battery_index[perm], battery_index)
+    for battery in np.unique(battery_index):
+        positions = np.flatnonzero(battery_index == battery)
+        assert sorted(perm[positions].tolist()) == positions.tolist()
+        if len(positions) > 1:
+            assert not np.array_equal(perm[positions], positions)
+
+    assert np.array_equal(perm, within_battery_permutation(battery_index, seed=7, role="train"))
+    assert not np.array_equal(perm, within_battery_permutation(battery_index, seed=8, role="train"))
+    assert not np.array_equal(perm, within_battery_permutation(battery_index, seed=7, role="val"))
+
+
+def test_calibration_physics_loss_scale_and_shuffle_semantics():
+    class QuadraticTimeSolution(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w_h = torch.nn.Parameter(torch.tensor([0.2, 0.3]))
+            self.w_t = torch.nn.Parameter(torch.tensor(-0.5))
+
+        def forward(self, x):
+            h, t = x[:, :-1], x[:, -1:]
+            return (h * self.w_h).sum(dim=-1, keepdim=True) + 0.5 * self.w_t * t.square()
+
+    class FeatureRateDynamics(torch.nn.Module):
+        def forward(self, z):
+            # 取第 0 维特征作为速率目标，使不同样本速率可精确解析核对。
+            return z[:, :1]
+
+    solution = QuadraticTimeSolution()
+    dynamics = FeatureRateDynamics()
+    x1 = torch.tensor(
+        [[0.1, 0.2, 0.1], [0.4, -0.1, 0.5], [-0.3, 0.7, 0.9], [0.9, 0.0, 0.2]],
+        dtype=torch.float32,
+    )
+    x2 = x1 + 0.15
+    perm = torch.tensor([1, 0, 3, 2])
+    u_t1 = solution.w_t * x1[:, -1:]
+    u_t2 = solution.w_t * x2[:, -1:]
+
+    base = calibration_physics_loss(solution, dynamics, {"x1": x1, "x2": x2})
+    expected_base = 0.5 * ((u_t1 - x1[:, :1]).square().mean() + (u_t2 - x2[:, :1]).square().mean())
+    assert torch.allclose(base, expected_base)
+
+    for scale in (0.7, 1.3):
+        scaled = calibration_physics_loss(
+            solution, dynamics, {"x1": x1, "x2": x2}, physics_scale=scale,
+        )
+        expected_scaled = 0.5 * (
+            (u_t1 - scale * x1[:, :1]).square().mean()
+            + (u_t2 - scale * x2[:, :1]).square().mean()
+        )
+        assert torch.allclose(scaled, expected_scaled)
+        assert not torch.allclose(scaled, base)
+
+    shuffled_batch = {
+        "x1": x1,
+        "x2": x2,
+        "x1_target": x1[perm],
+        "x2_target": x2[perm],
+    }
+    shuffled = calibration_physics_loss(solution, dynamics, shuffled_batch)
+    expected_shuffled = 0.5 * (
+        (u_t1 - x1[perm, :1]).square().mean()
+        + (u_t2 - x2[perm, :1]).square().mean()
+    )
+    assert torch.allclose(shuffled, expected_shuffled)
+    assert not torch.allclose(shuffled, base)
+
+    solution.zero_grad()
+    shuffled.backward()
+    assert solution.w_t.grad is not None
+    assert torch.isfinite(solution.w_t.grad)
+    assert solution.w_t.grad.abs().item() > 0.0
+
+
+def test_postcalibration_negative_controls_run_train_end_to_end(postcal_repo):
+    repository, _, entries = postcal_repo
+    asset_path = entries[2]["asset"]  # M25_R2_B8
+    dataset_root = repository.root / "data/processed/hust_battery_v001"
+
+    # 验证 read_calibration_view 在 train / val 上均生成同电池重排的 x1_target / x2_target
+    for role in ("train", "val"):
+        normal_pools = read_calibration_view(dataset_root, role, seed=0, shuffle_physics=False)
+        shuffled_pools = read_calibration_view(dataset_root, role, seed=0, shuffle_physics=True)
+        assert "x1_target" not in normal_pools["physics"]
+        assert "x1_target" in shuffled_pools["physics"]
+        assert "x2_target" in shuffled_pools["physics"]
+        assert not torch.equal(shuffled_pools["physics"]["x1"], shuffled_pools["physics"]["x1_target"])
+
+    def _run_control(extra_overrides: list[str]) -> float:
+        cfg = to_plain_dict(compose_config(
+            repository.root / "configs",
+            config_name="postcalibration/single_lut",
+            overrides=[
+                f"model.asset_path={asset_path}",
+                f"data.dataset_root={dataset_root}",
+                "data.train_battery_count=null",
+                "data.label_fraction=0.0",
+                "task.method=physics_only",
+                "trainer.max_epochs=1",
+                "data.dataloader.train.batch_size=16",
+                "data.dataloader.val.batch_size=16",
+                *extra_overrides,
+            ],
+        ))
+        res = run_train(cfg, context=repository)
+        assert res["status"] == "success"
+        val_physics = float(res["metrics"]["fit"]["val_physics_loss"])
+        assert np.isfinite(val_physics)
+        return val_physics
+
+    val_normal = _run_control([])
+    val_scale_07 = _run_control(["task.physics_scale=0.7"])
+    val_scale_13 = _run_control(["task.physics_scale=1.3"])
+    val_shuffled = _run_control(["data.shuffle_physics=true"])
+
+    assert val_scale_07 != pytest.approx(val_normal)
+    assert val_scale_13 != pytest.approx(val_normal)
+    assert val_shuffled != pytest.approx(val_normal)

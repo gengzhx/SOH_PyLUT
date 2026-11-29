@@ -57,6 +57,26 @@ def build_physics_anchor_view(arrays: Mapping[str, np.ndarray]) -> dict[str, Ten
     return {"x1": torch.from_numpy(arrays["x1"][order[first]])}
 
 
+def within_battery_permutation(
+    battery_index: np.ndarray, *, seed: int, role: str,
+) -> np.ndarray:
+    """生成同电池内的确定性重排索引；电池内样本数 > 1 时保证打破原对应顺序。"""
+    perm = np.arange(len(battery_index), dtype=np.int64)
+    for battery in np.unique(battery_index):
+        positions = np.flatnonzero(battery_index == battery)
+        if len(positions) <= 1:
+            continue
+        digest = hashlib.sha256(
+            f"{seed}\0{role}\0physics-shuffle\0{int(battery)}".encode(),
+        ).digest()
+        rng = np.random.default_rng(int.from_bytes(digest[:8], "little"))
+        shuffled = rng.permutation(positions)
+        if np.array_equal(shuffled, positions):
+            shuffled = np.roll(positions, 1)
+        perm[positions] = shuffled
+    return perm
+
+
 def read_calibration_view(
     root: Path,
     role: str,
@@ -64,6 +84,7 @@ def read_calibration_view(
     label_fraction: float = 1.0,
     train_battery_count: int | None = None,
     seed: int = 0,
+    shuffle_physics: bool = False,
 ) -> dict[str, dict[str, Tensor]]:
     """统一物化 data / physics / anchor 三个池，仅保留模型消费的张量列。"""
     if role not in ("train", "val"):
@@ -81,6 +102,10 @@ def read_calibration_view(
         "physics": {key: torch.from_numpy(arrays[key]) for key in PHYSICS_FIELDS},
         "anchor": build_physics_anchor_view(arrays),
     }
+    if shuffle_physics:
+        perm = within_battery_permutation(arrays["battery_index"], seed=seed, role=role)
+        pools["physics"]["x1_target"] = pools["physics"]["x1"][perm]
+        pools["physics"]["x2_target"] = pools["physics"]["x2"][perm]
 
     fraction = label_fraction if role == "train" else 1.0
     if fraction > 0.0:

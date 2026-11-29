@@ -10,6 +10,9 @@ label_fraction: 1.0
 # Train 使用的电池数量；null 表示使用全部 Train 电池
 train_battery_count: null
 
+# 负对照开关：开启时按电池内部重排物理池目标速率输入（Train/Val 同步生效）
+shuffle_physics: false
+
 seed: ${run.seed}
 
 dataloader:

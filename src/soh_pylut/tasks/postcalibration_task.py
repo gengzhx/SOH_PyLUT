@@ -28,14 +28,32 @@ def calibration_data_loss(solution, batch):
     return loss, monotonic, statistics
 
 
-def calibration_physics_loss(solution, dynamics, batch, *, create_graph=True):
-    """冻结 DDMM 的双端点 PDE 残差；输入导数保留到解网络的计算图。"""
+def calibration_physics_loss(
+    solution,
+    dynamics,
+    batch,
+    *,
+    create_graph: bool = True,
+    physics_scale: float = 1.0,
+):
+    """冻结 DDMM 的双端点 PDE 残差；支持速率缩放与同电池打乱目标速率负对照。"""
     count = len(batch["x1"])
-    outputs = physics_outputs(
-        solution, dynamics, torch.cat((batch["x1"], batch["x2"])), create_graph=create_graph,
-    )
+    features = torch.cat((batch["x1"], batch["x2"]))
+    if "x1_target" in batch:
+        with torch.enable_grad():
+            inputs = features.detach().clone().requires_grad_(True)
+            u = solution(inputs)
+            u_t = torch.autograd.grad(u.sum(), inputs, create_graph=create_graph)[0][:, -1:]
+        target_features = torch.cat((batch["x1_target"], batch["x2_target"]))
+        target_rate = physics_outputs(
+            solution, dynamics, target_features, create_graph=False,
+        )["F"].detach()
+        residual = u_t - physics_scale * target_rate
+    else:
+        outputs = physics_outputs(solution, dynamics, features, create_graph=create_graph)
+        residual = outputs["u_t"] - physics_scale * outputs["F"]
     return 0.5 * (
-        outputs["f"][:count].square().mean() + outputs["f"][count:].square().mean()
+        residual[:count].square().mean() + residual[count:].square().mean()
     )
 
 
@@ -57,6 +75,7 @@ class SOHPostCalibrationTask(LightningModule):
         lr_schedule: Mapping[str, Any] | None = None,
         anchor_soh: float = 1.0,
         anchor_weight: float = 1.0,
+        physics_scale: float = 1.0,
     ):
         super().__init__()
         if method not in ("data_only", "data_physics", "physics_only"):
@@ -67,6 +86,7 @@ class SOHPostCalibrationTask(LightningModule):
         self.method = method
         self.alpha, self.beta = alpha, beta
         self.anchor_soh, self.anchor_weight = anchor_soh, anchor_weight
+        self.physics_scale = float(physics_scale)
         self._optimizer_factory, self._lr_schedule = optimizer, lr_schedule
         self.model.dynamical_F.requires_grad_(False)
 
@@ -93,7 +113,10 @@ class SOHPostCalibrationTask(LightningModule):
             sizes.append(len(batch["data"]["y1"]))
         if self.method in ("data_physics", "physics_only"):
             physics = calibration_physics_loss(
-                self.model.solution_u, self.model.dynamical_F, batch["physics"],
+                self.model.solution_u,
+                self.model.dynamical_F,
+                batch["physics"],
+                physics_scale=self.physics_scale,
             )
             sizes.append(len(batch["physics"]["x1"]))
         if self.method == "physics_only":
@@ -142,7 +165,11 @@ class SOHPostCalibrationTask(LightningModule):
                 self._accumulate(f"endpoint{end}", total.detach(), count)
         if self.method in ("data_physics", "physics_only") and "physics" in batch:
             loss = calibration_physics_loss(
-                self.model.solution_u, self.model.dynamical_F, batch["physics"], create_graph=False,
+                self.model.solution_u,
+                self.model.dynamical_F,
+                batch["physics"],
+                create_graph=False,
+                physics_scale=self.physics_scale,
             )
             size = len(batch["physics"]["x1"])
             self._accumulate("physics", loss.detach() * size, size)

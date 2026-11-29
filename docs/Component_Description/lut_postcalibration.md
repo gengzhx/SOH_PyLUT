@@ -65,8 +65,12 @@ DataModule 与 `task.method` 解耦，统一物化 `physics`、`anchor` 及（�
 
 物理项复用 `physics_outputs`，冻结 DDMM 参数但保留对其输入的自动微分：
 
-$$u=S(h,t),\qquad f=\partial_tu-F([h,t,u,\nabla_hu])$$
+$$u=S(h,t),\qquad f=\partial_tu-\gamma\,F([h,t,u,\nabla_hu])$$
 $$L_{\mathrm{PDE}}=\tfrac12\operatorname{mean}(f_1^2)+\tfrac12\operatorname{mean}(f_2^2)$$
+
+其中 $\gamma$ 为 `task.physics_scale`（默认 `1.0`，负对照可设为 `0.7` / `1.3`）。当 `data.shuffle_physics=true` 时，
+`read_calibration_view` 在 Train/Val 各自的每块电池内生成确定性重排索引并写入 `physics` 池的 `x1_target`/`x2_target`，
+`calibration_physics_loss` 将目标速率替换为重排样本的冻结速率 `F(x_target).detach()`，使打乱与缩放负对照在 Train 与 Val 上同步生效。
 
 后校准默认不启用单调项（`beta: 0.0`，需时可通过配置开启），并按方法自身验证目标 `val_objective` 选模：
 `data_only` 为监督损失，`physics_only` 为 `PDE + anchor_weight·锚点 MSE`，
@@ -121,6 +125,7 @@ $\lambda_{\mathrm{anchor}}$；二者默认均为 `1.0`（设 `anchor_weight=0.0`
 | `dataset_root` | 已构建的数据版本目录（只读 `train/train.npz` 与 `val/val.npz`） |
 | `train_battery_count` | 精确选择几块 Train 电池；`null` 表示使用全部 Train 电池 |
 | `label_fraction` | 选定电池内按 pair 比例抽取的监督样本比例（`0.0` 时不生成 Train `data` 池） |
+| `shuffle_physics` | 是否开启物理打乱负对照（默认 `false`；开启时在 Train/Val 各自同电池内重排 `x1_target`/`x2_target`） |
 | `seed` | 固定电池排名、pair 抽样与 batch 采样的随机种子（配置绑定 `${run.seed}`） |
 | `dataloader` | `num_workers`、`pin_memory` 及 `train`/`val` 各自 `batch_size` |
 

@@ -85,12 +85,14 @@ class SOHCalibrationDataModule(LightningDataModule):
         label_fraction: float = 1.0,
         train_battery_count: int | None = None,
         seed: int = 0,
+        shuffle_physics: bool = False,
     ):
         super().__init__()
         self.dataset_root = Path(dataset_root)
         self.label_fraction = label_fraction
         self.train_battery_count = train_battery_count
         self.seed = seed
+        self.shuffle_physics = shuffle_physics
         self.options = dict(dataloader)
         self.datasets: dict[str, CalibrationBatches] = {}
 
@@ -106,6 +108,7 @@ class SOHCalibrationDataModule(LightningDataModule):
                 label_fraction=self.label_fraction,
                 train_battery_count=self.train_battery_count,
                 seed=self.seed,
+                shuffle_physics=self.shuffle_physics,
             )
             self.datasets[role] = CalibrationBatches(
                 pools,
