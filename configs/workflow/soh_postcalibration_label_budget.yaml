@@ -1,0 +1,23 @@
+# @package _global_
+workflow:
+  name: soh_postcalibration_label_budget
+  output_dir: runs/workflows/postcalibration
+
+dataset: HUST
+compression_index: ???   # 上游 compressed_models.yaml 路径
+dataset_root: data/processed/hust_battery_v001
+
+selection:
+  tags: null
+
+matrix:
+  config_name: matrix/soh_postcalibration_label_budget
+  overrides: []
+
+evaluation:
+  enabled: true
+  splits: [val, test]
+  device: cpu
+  batch_size: 512
+  oracle_samples: 64
+  max_pairs: null

@@ -12,7 +12,23 @@ matrix:
     - source.checkpoint=runs/soh_pikan/20261122T062017573661Z-34720fb5/checkpoints/best.ckpt
     - compression.device=cpu
   grids:
-    compression:
-      retention_percentage: [12.5, 25.0, 50.0, 75.0, 100.0]
-      resolution: [2, 4, 8, 16, 32, 64, 128]
-      quantization_bit: [null, 4, 8, 16]
+    # 1. 仅剪枝（5 个）
+    - compression:
+        retention_percentage: [12.5, 25.0, 50.0, 75.0, 100.0]
+        resolution: [null]
+        quantization_bit: [null]
+    # 2. 仅量化（3 个，B4 / B8 / B16）
+    - compression:
+        retention_percentage: [100.0]
+        resolution: [null]
+        quantization_bit: [4, 8, 16]
+    # 3. 全部 Float LUT 对照（35 个，含 M=100% 仅 LUT 化的 7 个）
+    - compression:
+        retention_percentage: [12.5, 25.0, 50.0, 75.0, 100.0]
+        resolution: [2, 4, 8, 16, 32, 64, 128]
+        quantization_bit: [null]
+    # 4. M × R × B 联合量化 LUT（105 个）
+    - compression:
+        retention_percentage: [12.5, 25.0, 50.0, 75.0, 100.0]
+        resolution: [2, 4, 8, 16, 32, 64, 128]
+        quantization_bit: [4, 8, 16]

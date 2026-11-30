@@ -1,0 +1,53 @@
+# @package _global_
+workflow:
+  name: soh_dataset_pipeline
+  output_dir: runs/workflows/datasets
+
+dataset: HUST
+dataset_root: data/processed/hust_battery_v001
+
+# 可选显式上游资产（跳过 baseline / compression 时使用）
+trained_models_index: null
+source_checkpoint: null
+compression_index: null
+calibrated_indices: []
+
+# 按顺序执行的通用阶段；各数据集可按需增删
+stages:
+  - baseline
+  - compression
+  - postcalibration_grid
+  - postcalibration_label_budget
+  - postcalibration_eval
+
+baseline:
+  config_name: workflow/soh_baseline
+  overrides: []
+
+compression:
+  config_name: workflow/soh_compression
+  overrides: []
+
+postcalibration_grid:
+  config_name: workflow/soh_postcalibration_grid
+  overrides: []
+
+postcalibration_battery_budget:
+  config_name: workflow/soh_postcalibration_battery_budget
+  overrides: []
+
+postcalibration_label_budget:
+  config_name: workflow/soh_postcalibration_label_budget
+  overrides: []
+
+postcalibration_wrong_physics:
+  config_name: workflow/soh_postcalibration_wrong_physics
+  overrides: []
+
+postcalibration_eval:
+  config_name: workflow/soh_postcalibration_eval
+  overrides: []
+
+deployment:
+  config_name: workflow/soh_deployment
+  overrides: []

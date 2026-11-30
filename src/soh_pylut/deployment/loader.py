@@ -37,7 +37,7 @@ def _infer_representation(solution: nn.Module) -> str:
     if isinstance(solution, BSplineKAN):
         return "dense"
     if isinstance(solution, CompactKAN):
-        return "compact"
+        return "compact" if solution.bitwidth is None else "quantized_compact"
     if isinstance(solution, LUTKAN):
         return "float_lut" if solution.bitwidth is None else "quantized_lut"
     raise TypeError(f"unsupported solution_u type for MCU deployment: {type(solution).__name__}")
@@ -62,7 +62,9 @@ def _infer_tag(solution: BSplineKAN | CompactKAN | LUTKAN, explicit_tag: str | N
     if isinstance(solution, BSplineKAN):
         return "dense_pikan"
     if isinstance(solution, CompactKAN):
-        return f"compact_e{len(solution.active_edges)}"
+        if solution.bitwidth is None:
+            return f"compact_e{len(solution.active_edges)}"
+        return f"qcompact_e{len(solution.active_edges)}_B{solution.bitwidth}"
     bit_label = "float" if solution.bitwidth is None else f"B{solution.bitwidth}"
     return f"lut_e{len(solution.active_edges)}_R{solution.resolution}_{bit_label}"
 
@@ -103,7 +105,7 @@ def load_solution_for_deployment(
         solution=solution,
         widths=_infer_widths(solution),
         active_edge_count=_infer_active_edges(solution),
-        bitwidth=solution.bitwidth if isinstance(solution, LUTKAN) else None,
+        bitwidth=solution.bitwidth if isinstance(solution, (LUTKAN, CompactKAN)) else None,
         resolution=solution.resolution if isinstance(solution, LUTKAN) else None,
         source_path=str(resolved),
         source_kind=source_kind,

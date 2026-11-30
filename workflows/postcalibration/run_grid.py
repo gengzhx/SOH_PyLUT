@@ -1,20 +1,18 @@
-"""Step 1：105 个量化 LUT 配置 × 3 种校准方法 × 3 seeds 全数据集后校准与阶段统计。"""
+"""后校准主网格：105 个量化 LUT 配置 × 3 种校准方法 × 3 seeds 全数据集后校准。"""
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 import sys
 from typing import Any
 
-import yaml
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-if str(Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from common import prepare_workflow_dir, run_stage_matrix_and_eval
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
-from soh_pylut.utils.config import compose_config, to_plain_dict
+from workflows._common import prepare_workflow_dir, run_workflow_cli
+from workflows.postcalibration.common import run_stage_matrix_and_eval
 
 
 def run_grid_workflow(
@@ -26,29 +24,24 @@ def run_grid_workflow(
     """执行全量 105 配置后校准矩阵，导出资产并统计保存本阶段结果。"""
     repository = context if context is not None else require_repository_root()
     output, resolved_cfg = prepare_workflow_dir(cfg, repository, resume_dir)
+    tags = (resolved_cfg.get("selection") or {}).get("tags")
+    include_float = bool(resolved_cfg.get("include_float_lut", False))
     return run_stage_matrix_and_eval(
-        resolved_cfg, repository=repository, output=output, stage="grid",
+        resolved_cfg,
+        repository=repository,
+        output=output,
+        stage="grid",
+        tags=tags,
+        include_float=include_float,
     )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config-name", default="workflow/soh_postcalibration_grid")
-    parser.add_argument("--resume", type=Path)
-    parser.add_argument("overrides", nargs="*")
-    args = parser.parse_args()
-
-    repository = require_repository_root()
-    cfg: dict[str, Any] = {}
-    if args.resume is None:
-        cfg = to_plain_dict(compose_config(
-            repository.root / "configs",
-            config_name=args.config_name,
-            overrides=args.overrides,
-        ))
-
-    result = run_grid_workflow(cfg, context=repository, resume_dir=args.resume)
-    print(yaml.safe_dump(result, sort_keys=False), end="")
+    run_workflow_cli(
+        run_grid_workflow,
+        default_config_name="workflow/soh_postcalibration_grid",
+        description=__doc__ or "",
+    )
 
 
 if __name__ == "__main__":

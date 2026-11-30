@@ -19,6 +19,7 @@ def flatten_deployment_row(record: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "tag": record.get("tag"),
         "target": record.get("target"),
+        "compression_type": record.get("compression_type"),
         "representation": record.get("representation"),
         "retention": record.get("retention"),
         "resolution": record.get("resolution"),

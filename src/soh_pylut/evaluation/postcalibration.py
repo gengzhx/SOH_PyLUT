@@ -46,14 +46,33 @@ IDENTITY_FIELDS = (
     "bitwidth",
     "train_battery_count",
     "label_fraction",
+    "physics_scale",
+    "shuffle_physics",
+    "physics_condition",
     "seed",
 )
+
+
+def infer_physics_condition(item: Mapping[str, Any]) -> str:
+    """根据方法与物理配置推断清晰的物理条件标签，避免不同负对照分组碰撞。"""
+    explicit = item.get("physics_condition")
+    if explicit:
+        return str(explicit)
+    method = str(item.get("method") or "")
+    if method in ("data_only", "none", "float_lut"):
+        return method
+    if bool(item.get("shuffle_physics", False)):
+        return "shuffled"
+    scale = item.get("physics_scale")
+    if scale is not None and abs(float(scale) - 1.0) > 1e-9:
+        return f"scale_{float(scale):g}"
+    return "normal"
 
 
 def _group_key(item: Mapping[str, Any]) -> str:
     return (
         f"{item.get('stage', 'postcalibration')}/{item['source_tag']}/{item['method']}"
-        f"/B{item.get('train_battery_count')}/L{item.get('label_fraction')}"
+        f"/B{item.get('train_battery_count')}/L{item.get('label_fraction')}/P{infer_physics_condition(item)}"
     )
 
 
@@ -126,6 +145,7 @@ def evaluate_postcalibration_assets(
             group = item.get("group") or _group_key(item)
             identity = {
                 **{key: item.get(key) for key in IDENTITY_FIELDS},
+                "physics_condition": infer_physics_condition(item),
                 "group": group,
                 "split": split,
             }

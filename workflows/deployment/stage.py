@@ -1,12 +1,16 @@
-"""105 个压缩配置 × 双 MCU 部署评测工作流核心阶段实现。"""
+"""MCU 部署评测工作流核心阶段实现（体积核算、宿主机/Wokwi/实机测速与 Pareto 汇总）。"""
 
 from __future__ import annotations
 
-from copy import deepcopy
-from datetime import UTC, datetime
 from pathlib import Path
+import sys
 from typing import Any, Mapping, Sequence
-from uuid import uuid4
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import yaml
 
 from soh_pylut.deployment.builder import build_case_firmware, build_empty_harness_baseline
 from soh_pylut.deployment.codegen import export_case_header
@@ -22,6 +26,7 @@ from soh_pylut.evaluation.deployment import (
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.runtime.paths import resolve_path
 from soh_pylut.utils.io import read_yaml, write_yaml
+from workflows._common import infer_compression_type, prepare_workflow_dir
 
 
 def prepare_deployment_workflow(
@@ -30,41 +35,50 @@ def prepare_deployment_workflow(
     resume_dir: Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """创建部署工作流目录并保存配置快照；续跑时直接读取原快照。"""
-    if resume_dir is not None:
-        output = resolve_path(repository.root, resume_dir)
-        return output, read_yaml(output / "config.yaml")
+    return prepare_workflow_dir(cfg, repository, resume_dir)
 
-    workflow = cfg["workflow"]
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    run_id = f"{timestamp}-{uuid4().hex[:8]}"
-    output = resolve_path(
-        repository.root,
-        Path(workflow["output_dir"]) / workflow["name"] / run_id,
-    )
-    output.mkdir(parents=True, exist_ok=False)
-    write_yaml(output / "config.yaml", deepcopy(dict(cfg)))
-    return output, deepcopy(dict(cfg))
+
+def _should_include_entry(comp_type: str, cfg: Mapping[str, Any]) -> bool:
+    include_float_lut = bool(cfg.get("include_float_lut", False))
+    include_lut_only = bool(cfg.get("include_lut_only", include_float_lut))
+    include_prune_only = bool(cfg.get("include_prune_only", cfg.get("include_compact", True)))
+    include_quant_only = bool(cfg.get("include_quant_only", True))
+    include_mrb_quant_lut = bool(cfg.get("include_mrb_quant_lut", True))
+
+    if comp_type == "mrb_quant_lut":
+        return include_mrb_quant_lut
+    if comp_type == "prune_only":
+        return include_prune_only
+    if comp_type in ("quant_only", "prune_quant"):
+        return include_quant_only
+    if comp_type == "lut_only":
+        return include_lut_only or include_float_lut
+    if comp_type == "float_lut":
+        return include_float_lut
+    return True
 
 
 def collect_deployment_items(
     cfg: Mapping[str, Any],
     repository: RepositoryContext,
 ) -> list[dict[str, Any]]:
-    """从 calibrated_index / compression_index / source_checkpoint 组装待评测模型清单。"""
+    """从 calibrated_index / compression_index / source_checkpoint 按压缩类别组装待评测清单。"""
     items: list[dict[str, Any]] = []
     smoke_tags = set(cfg["smoke_tags"]) if cfg.get("smoke_tags") else None
-    include_float = bool(cfg.get("include_float_lut", False))
+    include_dense = bool(cfg.get("include_dense", bool(cfg.get("source_checkpoint"))))
 
-    if cfg.get("source_checkpoint"):
+    if cfg.get("source_checkpoint") and include_dense:
         ckpt = str(resolve_path(repository.root, cfg["source_checkpoint"]))
-        items.append({
-            "tag": "dense_pikan",
-            "checkpoint": ckpt,
-            "asset": None,
-            "retention": 100.0,
-            "resolution": None,
-            "bitwidth": None,
-        })
+        if smoke_tags is None or "dense_pikan" in smoke_tags:
+            items.append({
+                "tag": "dense_pikan",
+                "compression_type": "dense",
+                "checkpoint": ckpt,
+                "asset": None,
+                "retention": 100.0,
+                "resolution": None,
+                "bitwidth": None,
+            })
 
     index_path = cfg.get("calibrated_index") or cfg.get("compression_index")
     if index_path:
@@ -72,18 +86,19 @@ def collect_deployment_items(
         entries = read_yaml(resolved_index)["models"]
         for entry in entries:
             tag = str(entry.get("source_tag") or entry["tag"])
-            bitwidth = entry.get("bitwidth")
-            if bitwidth is None and not include_float:
+            comp_type = infer_compression_type(entry)
+            if not _should_include_entry(comp_type, cfg):
                 continue
             if smoke_tags is not None and tag not in smoke_tags:
                 continue
             items.append({
                 "tag": tag,
+                "compression_type": comp_type,
                 "asset": str(resolve_path(repository.root, entry["asset"])),
                 "checkpoint": None,
                 "retention": entry.get("retention"),
                 "resolution": entry.get("resolution"),
-                "bitwidth": bitwidth,
+                "bitwidth": entry.get("bitwidth"),
             })
 
     if not items:
@@ -102,8 +117,6 @@ def _load_or_init_records(
 ) -> dict[tuple[str, str], dict[str, Any]]:
     path = _records_path(output)
     if path.is_file():
-        import yaml
-
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         rows = raw["records"] if isinstance(raw, dict) and "records" in raw else raw
         return {(str(r["tag"]), str(r["target"])): r for r in rows}
@@ -113,6 +126,7 @@ def _load_or_init_records(
             table[(str(item["tag"]), str(target))] = {
                 "tag": item["tag"],
                 "target": target,
+                "compression_type": item.get("compression_type"),
                 "retention": item.get("retention"),
                 "resolution": item.get("resolution"),
                 "bitwidth": item.get("bitwidth"),
@@ -137,12 +151,16 @@ def _save_records(output: Path, table: Mapping[tuple[str, str], dict[str, Any]])
 def run_deployment_workflow(
     cfg: Mapping[str, Any],
     *,
-    repository: RepositoryContext,
+    repository: RepositoryContext | None = None,
+    context: RepositoryContext | None = None,
     resume_dir: Path | None = None,
 ) -> dict[str, Any]:
     """执行五阶段可断点续跑的批量 MCU 部署评测工作流。"""
-    output, active_cfg = prepare_deployment_workflow(cfg, repository, resume_dir=resume_dir)
-    items = collect_deployment_items(active_cfg, repository)
+    from soh_pylut.runtime.context import require_repository_root
+
+    repo = repository or context or require_repository_root()
+    output, active_cfg = prepare_deployment_workflow(cfg, repo, resume_dir=resume_dir)
+    items = collect_deployment_items(active_cfg, repo)
     targets = list(active_cfg.get("targets", ["rp2040", "esp32s3"]))
     steps = list(active_cfg.get("steps", ["export_and_host", "build_and_size", "summarize"]))
     timing = active_cfg["timing"]
@@ -150,7 +168,7 @@ def run_deployment_workflow(
     enable_display = bool(build_cfg.get("enable_display", True))
     pio_jobs = int(build_cfg.get("jobs", 4))
     core_dir = (
-        resolve_path(repository.root, build_cfg["platformio_core_dir"])
+        resolve_path(repo.root, build_cfg["platformio_core_dir"])
         if build_cfg.get("platformio_core_dir")
         else None
     )
@@ -312,6 +330,7 @@ def run_deployment_workflow(
 
     return {
         "status": "success",
+        "dataset": active_cfg.get("dataset"),
         "output_dir": str(output),
         "case_count": len(records),
         "report": report,

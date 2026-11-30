@@ -207,29 +207,66 @@ def _extract_layers_and_payload(
         for idx, layer in enumerate(sol.layers):
             src = layer.graph.active_src.detach().cpu().numpy().astype(np.uint8)
             offsets = layer.graph.offsets.detach().cpu().numpy().astype(np.uint16)
-            base = layer.base_weight.detach().cpu().numpy().astype(np.float32)
-            spline = layer.spline_weight.detach().cpu().numpy().astype(np.float32)
-            scaler = layer.spline_scaler.detach().cpu().numpy().astype(np.float32)
             grid = layer.grid.detach().cpu().numpy().astype(np.float32)
-            row = {
-                "in_features": int(layer.in_features),
-                "out_features": int(layer.out_features),
-                "knot_count": int(grid.shape[1]),
-                "spline_order": int(layer.spline_order),
-                "basis_count": int(spline.shape[1]),
-                "src": src,
-                "offsets": offsets,
-                "base": base,
-                "spline": spline,
-                "scaler": scaler,
-                "grid": grid,
-            }
             breakdown["graph_index_bytes"] += int(src.nbytes + offsets.nbytes)
-            breakdown["table_or_weight_bytes"] += int(base.nbytes + spline.nbytes + scaler.nbytes)
             breakdown["grid_bytes"] += int(grid.nbytes)
-            hash_items.append(
-                {k: _array_sha(row[k]) for k in ("src", "offsets", "base", "spline", "scaler", "grid")}
-            )
+
+            if sol.bitwidth is None:
+                base = layer.base_weight.detach().cpu().numpy().astype(np.float32)
+                spline = layer.spline_weight.detach().cpu().numpy().astype(np.float32)
+                scaler = layer.spline_scaler.detach().cpu().numpy().astype(np.float32)
+                row = {
+                    "in_features": int(layer.in_features),
+                    "out_features": int(layer.out_features),
+                    "knot_count": int(grid.shape[1]),
+                    "spline_order": int(layer.spline_order),
+                    "basis_count": int(spline.shape[1]),
+                    "src": src,
+                    "offsets": offsets,
+                    "base": base,
+                    "spline": spline,
+                    "scaler": scaler,
+                    "grid": grid,
+                }
+                breakdown["table_or_weight_bytes"] += int(base.nbytes + spline.nbytes + scaler.nbytes)
+                hash_items.append(
+                    {k: _array_sha(row[k]) for k in ("src", "offsets", "base", "spline", "scaler", "grid")}
+                )
+            else:
+                codes = layer.hard_codes().detach().cpu().numpy()
+                scale = layer.scale.detach().cpu().numpy().astype(np.float32)
+                if sol.bitwidth == 4:
+                    stored = pack_signed_nibbles(codes)
+                    ctype = "uint8_t"
+                elif sol.bitwidth == 8:
+                    stored = codes.astype(np.int8, copy=False).reshape(-1)
+                    ctype = "int8_t"
+                else:
+                    stored = codes.astype(np.int16, copy=False).reshape(-1)
+                    ctype = "int16_t"
+                basis_count = int(layer.grid_size + layer.spline_order)
+                row = {
+                    "in_features": int(layer.in_features),
+                    "out_features": int(layer.out_features),
+                    "knot_count": int(grid.shape[1]),
+                    "spline_order": int(layer.spline_order),
+                    "basis_count": basis_count,
+                    "bitwidth": int(sol.bitwidth),
+                    "src": src,
+                    "offsets": offsets,
+                    "scale": scale,
+                    "codes": np.ascontiguousarray(stored),
+                    "code_ctype": ctype,
+                    "grid": grid,
+                }
+                breakdown["table_or_weight_bytes"] += int(stored.nbytes)
+                breakdown["scale_bytes"] += int(scale.nbytes)
+                hash_items.append(
+                    {
+                        k: _array_sha(np.asarray(row[k]))
+                        for k in ("src", "offsets", "scale", "codes", "grid")
+                    }
+                )
             layers.append(row)
 
     else:
@@ -395,6 +432,59 @@ static void soh_layer_{index}(const float* x, float* y, uint32_t*, uint32_t*) {{
 """
 
 
+def _render_quant_compact_layer(index: int, row: Mapping[str, Any], sec: str) -> str:
+    p = f"SOH_L{index}"
+    arrays = "".join((
+        _c_array(f"{p}_SRC", row["src"], "uint8_t", section=sec),
+        _c_array(f"{p}_OFF", row["offsets"], "uint16_t", section=sec),
+        _c_array(f"{p}_SCALE", row["scale"], "float", section=sec),
+        _c_array(f"{p}_CODE", row["codes"], str(row["code_ctype"]), section=sec),
+        _c_array(f"{p}_GRID", row["grid"], "float", section=sec),
+    ))
+    bits, out_f = row["bitwidth"], row["out_features"]
+    knots, order, basis_n = row["knot_count"], row["spline_order"], row["basis_count"]
+    stride = 1 + basis_n
+    if bits == 4:
+        getter = f"uint8_t n = {p}_CODE[i >> 1]; int32_t q = (i & 1) ? (n >> 4) : (n & 15); return q >= 8 ? q - 16 : q;"
+    else:
+        getter = f"return (int32_t){p}_CODE[i];"
+    return arrays + f"""
+static inline int32_t soh_code_{index}(uint32_t i) {{ {getter} }}
+static void soh_layer_{index}(const float* x, float* y, uint32_t*, uint32_t*) {{
+  for (uint32_t d = 0; d < {out_f}; ++d) {{
+    const float scale_d = {p}_SCALE[d];
+    float acc = 0.0f;
+    for (uint32_t e = {p}_OFF[d]; e < {p}_OFF[d + 1]; ++e) {{
+      const uint32_t s = {p}_SRC[e];
+      const float xv = x[s];
+      float basis[{knots}] = {{0.0f}};
+      const float* g = &{p}_GRID[s * {knots}];
+      for (int k = 0; k < {knots - 1}; ++k) {{
+        basis[k] = (xv >= g[k] && xv < g[k + 1]) ? 1.0f : 0.0f;
+      }}
+      for (int ord = 1; ord <= {order}; ++ord) {{
+        const int n = {knots - 1} - ord;
+        for (int k = 0; k < n; ++k) {{
+          const float dl = g[k + ord] - g[k];
+          const float dr = g[k + ord + 1] - g[k + 1];
+          const float l = dl > 1e-10f ? (xv - g[k]) / dl * basis[k] : 0.0f;
+          const float r = dr > 1e-10f ? (g[k + ord + 1] - xv) / dr * basis[k + 1] : 0.0f;
+          basis[k] = l + r;
+        }}
+      }}
+      const uint32_t base_idx = e * {stride};
+      float v = ((float)soh_code_{index}(base_idx) * scale_d) * (xv / (1.0f + expf(-xv)));
+      for (int k = 0; k < {basis_n}; ++k) {{
+        v += ((float)soh_code_{index}(base_idx + 1 + (uint32_t)k) * scale_d) * basis[k];
+      }}
+      acc += v;
+    }}
+    y[d] = acc;
+  }}
+}}
+"""
+
+
 def _render_float_lut_layer(index: int, row: Mapping[str, Any], sec: str) -> str:
     p = f"SOH_L{index}"
     arrays = "".join((
@@ -503,6 +593,7 @@ def export_case_header(
     render_fn = {
         "dense": _render_dense_layer,
         "compact": _render_compact_layer,
+        "quantized_compact": _render_quant_compact_layer,
         "float_lut": _render_float_lut_layer,
         "quantized_lut": _render_quant_lut_layer,
     }[loaded.representation]

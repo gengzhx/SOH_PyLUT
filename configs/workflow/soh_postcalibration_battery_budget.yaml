@@ -1,21 +1,22 @@
 # @package _global_
 workflow:
-  name: soh_postcalibration_budget
+  name: soh_postcalibration_battery_budget
   output_dir: runs/workflows/postcalibration
 
+dataset: HUST
 compression_index: ???   # 上游 compressed_models.yaml 路径
 dataset_root: data/processed/hust_battery_v001
 
 selection:
-  tags: [M25_R16_B4, M25_R16_B8, M25_R16_B16]
+  tags: null
 
 matrix:
-  config_name: matrix/soh_postcalibration_budget
+  config_name: matrix/soh_postcalibration_battery_budget
   overrides: []
 
 evaluation:
   enabled: true
-  splits: [val]
+  splits: [val, test]
   device: cpu
   batch_size: 512
   oracle_samples: 64

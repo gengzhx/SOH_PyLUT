@@ -4,7 +4,7 @@
 
 本组件负责将已训练或压缩/后校准后的 SOH 解网络（剥离训练期 `DDMM`）原样导出为嵌入式 C 代码，完成真实 MCU 部署空间统计、宿主机一致性门禁与测速、云端 Wokwi CLI 仿真及本地物理开发板（RP2040 与 ESP32-S3）烧录测速，并支持 105 个压缩配置 × 双 MCU 的批量工作流编排。
 
-- **四类支持模型**：原始稠密 `BSplineKAN`、剪枝紧凑 `CompactKAN`、Float LUT 与 `B4/B8/B16` 量化 `LUTKAN`（均原样部署，不做额外预优化）。
+- **五类支持模型表示**：原始稠密 `BSplineKAN`（`dense`）、仅剪枝紧凑 `CompactKAN`（`compact`）、仅量化/剪枝量化 `CompactKAN`（`quantized_compact`，`B4/B8/B16`）、Float LUT（`float_lut`）与 `B4/B8/B16` 量化 `LUTKAN`（`quantized_lut`），均原样部署，不做额外预优化。`configs/workflow/soh_deployment.yaml` 通过 `include_{dense,prune_only,quant_only,lut_only,float_lut,mrb_quant_lut}` 精确控制批量评测范围。
 - **两款目标硬件**：
   - `rp2040`（Raspberry Pi Pico，Cortex-M0+ @ 133 MHz，无硬件 FPU，2 MB Flash / 264 KB SRAM，配套 `TK013F0320` 1.3" ST7789 240×240 SPI1 彩屏）；
   - `esp32s3`（`XH-S3E-AI_V1.0` ESP32-S3-N16R8，Xtensa LX7 @ 240 MHz，单精度 FPU，16 MB Flash / 320 KB 片内 SRAM，配套 0.96" SSD1306 128×64 I2C OLED `GPIO41/42`）。
@@ -42,6 +42,6 @@ uv run --frozen python workflows/deployment/run.py \
 
 ## 4. 已执行验证与限制
 
-- 单元测试 `src/soh_pylut/tests/test_deployment.py` 覆盖四类模型 C 导出、B4 nibble 打包、`g++` 逐层一致性、GNU Map 体积核算、串口协议、Wokwi 缓存与小规模端到端工作流。
+- 单元测试 `src/soh_pylut/tests/test_deployment.py` 覆盖五类模型表示（含 B4/B8/B16 `quantized_compact`）C 导出、B4 nibble 打包、`g++` 逐层一致性、按 `compression_type` 筛选、GNU Map 体积核算、串口协议、Wokwi 缓存与小规模端到端工作流。
 - 实机交叉编译已验证 `esp32s3` 空骨架与真实稠密 `BSplineKAN` 模型（`.rodata.soh_model` 与 `payload_bytes` 逐字节对齐，FPU 指令审计通过）。
 - RP2040 交叉编译依赖首次运行联网拉取 `raspberrypi` PlatformIO 平台包；物理开发板串口烧录与屏幕显示需接入实体板验证。

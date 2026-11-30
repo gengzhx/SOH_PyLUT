@@ -1,7 +1,8 @@
-"""跨四数据集（HUST/XJTU/MIT/TJU）后校准稳定性、物理优势与少标签优势汇总脚本。"""
+"""跨多数据集（HUST / XJTU / MIT / TJU）全阶段汇总脚本。"""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 import sys
 from typing import Any
@@ -9,15 +10,15 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-_CROSS_ROOT = Path(__file__).resolve().parents[1]
-if str(_CROSS_ROOT) not in sys.path:
-    sys.path.insert(0, str(_CROSS_ROOT))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-from cross_common import prepare_workflow_dir, run_workflow_cli
 from soh_pylut.evaluation.postcalibration import METRICS
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.runtime.paths import resolve_path
-from soh_pylut.utils.io import write_csv, write_yaml
+from soh_pylut.utils.io import read_yaml, write_csv, write_yaml
+from workflows._common import prepare_workflow_dir, run_workflow_cli
 
 
 LOWER_IS_BETTER_METRICS = (
@@ -39,6 +40,20 @@ def _resolve_eval_split_dir(path_str: str, split: str, repository: RepositoryCon
     if (candidate / "runs.csv").is_file():
         return candidate
     raise FileNotFoundError(f"runs.csv not found under {base} or {candidate}")
+
+
+def _resolve_stage_dir(entry: Mapping[str, Any], key: str, stage_name: str, repository: RepositoryContext) -> str | None:
+    if entry.get(key):
+        return str(entry[key])
+    if entry.get("dataset_run_dir"):
+        run_dir = resolve_path(repository.root, entry["dataset_run_dir"])
+        state_path = run_dir / "pipeline_state.yaml"
+        if state_path.is_file():
+            state = read_yaml(state_path)
+            stage_info = state.get(stage_name) or {}
+            if stage_info.get("output_dir"):
+                return str(stage_info["output_dir"])
+    return None
 
 
 def _aggregate_metrics(df: pd.DataFrame, group_cols: list[str], metric_cols: list[str]) -> list[dict[str, Any]]:
@@ -71,13 +86,15 @@ def run_cross_dataset_summary(
     context: RepositoryContext | None = None,
     resume_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """汇总四数据集的后校准恢复趋势、物理优势与少标签优势总表。"""
+    """汇总多数据集的基础模型、压缩退化、后校准主网格恢复与标签预算优势总表。"""
     repository = context if context is not None else require_repository_root()
     output, resolved_cfg = prepare_workflow_dir(cfg, repository, resume_dir)
 
     split = str(resolved_cfg.get("split", "test"))
     datasets_cfg = resolved_cfg.get("datasets") or {}
 
+    baseline_frames: list[pd.DataFrame] = []
+    compression_frames: list[pd.DataFrame] = []
     recovery_frames: list[pd.DataFrame] = []
     physics_frames: list[pd.DataFrame] = []
     budget_frames: list[pd.DataFrame] = []
@@ -88,27 +105,54 @@ def run_cross_dataset_summary(
         if not entry:
             continue
         used = False
-        if entry.get("postcalibrate_dir"):
-            eval_dir = _resolve_eval_split_dir(entry["postcalibrate_dir"], split, repository)
+
+        base_dir = _resolve_stage_dir(entry, "baseline_dir", "baseline", repository)
+        if base_dir:
+            base_path = resolve_path(repository.root, base_dir)
+            csv_path = base_path / "evaluation" / "train" / split / "grouped_summary.csv"
+            if not csv_path.is_file():
+                csv_path = base_path / "evaluation" / "train" / "grouped_summary.csv"
+            if csv_path.is_file():
+                df = pd.read_csv(csv_path)
+                df["dataset"] = dataset_name
+                baseline_frames.append(df)
+                used = True
+
+        comp_dir = _resolve_stage_dir(entry, "compression_dir", "compression", repository)
+        if comp_dir:
+            comp_path = resolve_path(repository.root, comp_dir)
+            csv_path = comp_path / "evaluation" / split / "summary.csv"
+            if not csv_path.is_file():
+                csv_path = comp_path / "evaluation" / "summary.csv"
+            if csv_path.is_file():
+                df = pd.read_csv(csv_path)
+                df["dataset"] = dataset_name
+                compression_frames.append(df)
+                used = True
+
+        post_dir = _resolve_stage_dir(entry, "postcalibrate_dir", "postcalibration_grid", repository)
+        if post_dir:
+            eval_dir = _resolve_eval_split_dir(post_dir, split, repository)
             runs_df = pd.read_csv(eval_dir / "runs.csv")
-            runs_df.insert(0, "dataset", dataset_name)
+            runs_df["dataset"] = dataset_name
             recovery_frames.append(runs_df)
             adv_path = eval_dir / "physics_advantage.csv"
             if adv_path.is_file():
                 adv_df = pd.read_csv(adv_path)
-                adv_df.insert(0, "dataset", dataset_name)
+                adv_df["dataset"] = dataset_name
                 physics_frames.append(adv_df)
             used = True
 
-        if entry.get("budget_dir"):
-            eval_dir = _resolve_eval_split_dir(entry["budget_dir"], split, repository)
+        budget_dir = _resolve_stage_dir(entry, "label_budget_dir", "postcalibration_label_budget", repository)
+        if budget_dir:
+            eval_dir = _resolve_eval_split_dir(budget_dir, split, repository)
             runs_df = pd.read_csv(eval_dir / "runs.csv")
-            runs_df.insert(0, "dataset", dataset_name)
+            runs_df["dataset"] = dataset_name
             budget_frames.append(runs_df)
             adv_path = eval_dir / "physics_advantage.csv"
             if adv_path.is_file():
                 adv_df = pd.read_csv(adv_path)
-                adv_df.insert(0, "dataset", dataset_name)
+                adv_df["dataset"] = dataset_name
                 budget_physics_frames.append(adv_df)
             used = True
 
@@ -119,11 +163,23 @@ def run_cross_dataset_summary(
         raise ValueError("no dataset evaluation directories configured under datasets.<NAME>")
 
     outputs: dict[str, str | None] = {
+        "cross_dataset_baseline_csv": None,
+        "cross_dataset_compression_csv": None,
         "cross_dataset_recovery_csv": None,
         "cross_dataset_physics_advantage_csv": None,
-        "cross_dataset_budget_advantage_csv": None,
-        "cross_dataset_budget_physics_advantage_csv": None,
+        "cross_dataset_label_budget_csv": None,
+        "cross_dataset_label_budget_physics_advantage_csv": None,
     }
+
+    if baseline_frames:
+        path = output / "cross_dataset_baseline.csv"
+        pd.concat(baseline_frames, ignore_index=True).to_csv(path, index=False)
+        outputs["cross_dataset_baseline_csv"] = str(path)
+
+    if compression_frames:
+        path = output / "cross_dataset_compression.csv"
+        pd.concat(compression_frames, ignore_index=True).to_csv(path, index=False)
+        outputs["cross_dataset_compression_csv"] = str(path)
 
     if recovery_frames:
         all_runs = pd.concat(recovery_frames, ignore_index=True)
@@ -132,7 +188,6 @@ def run_cross_dataset_summary(
             ["dataset", "source_tag", "retention", "resolution", "bitwidth", "method"],
             list(METRICS),
         )
-        # 补充相对同数据集同 source_tag 未校准 (method=none) 的恢复差值与相对改善率
         uncal_lookup = {
             (r["dataset"], r["source_tag"]): r
             for r in recovery_rows
@@ -170,9 +225,9 @@ def run_cross_dataset_summary(
             ["dataset", "source_tag", "train_battery_count", "label_fraction", "method"],
             list(METRICS),
         )
-        path = output / "cross_dataset_budget_advantage.csv"
+        path = output / "cross_dataset_label_budget.csv"
         write_csv(path, budget_rows)
-        outputs["cross_dataset_budget_advantage_csv"] = str(path)
+        outputs["cross_dataset_label_budget_csv"] = str(path)
 
     if budget_physics_frames:
         all_b_adv = pd.concat(budget_physics_frames, ignore_index=True)
@@ -188,9 +243,9 @@ def run_cross_dataset_summary(
             ],
             delta_cols,
         )
-        path = output / "cross_dataset_budget_physics_advantage.csv"
+        path = output / "cross_dataset_label_budget_physics_advantage.csv"
         write_csv(path, b_adv_rows)
-        outputs["cross_dataset_budget_physics_advantage_csv"] = str(path)
+        outputs["cross_dataset_label_budget_physics_advantage_csv"] = str(path)
 
     summary = {
         "status": "success",
@@ -206,7 +261,7 @@ def run_cross_dataset_summary(
 def main() -> None:
     run_workflow_cli(
         run_cross_dataset_summary,
-        default_config_name="workflow/cross_dataset/summary",
+        default_config_name="workflow/cross_dataset_summary",
         description=__doc__ or "",
     )
 

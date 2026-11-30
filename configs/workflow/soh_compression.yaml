@@ -3,14 +3,19 @@ workflow:
   name: soh_pikan_compression
   output_dir: runs/workflows/compression
 
+dataset: HUST
+
 compress:
   matrix_config: matrix/soh_compression
   source_checkpoint: runs/soh_pikan/20261122T062017573661Z-34720fb5/checkpoints/best.ckpt
+  trained_model_index: null
   device: cpu
   overrides: []
 
 evaluation:
+  enabled: true
   split: val
+  splits: null
   device: cpu
   batch_size: 512
   oracle_samples: 64

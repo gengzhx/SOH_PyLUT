@@ -18,7 +18,7 @@ from soh_pylut.compression.artifacts import save_model_asset
 from soh_pylut.compression.domains import trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut
 from soh_pylut.compression.pruning import build_pruned_mask, rank_edges
-from soh_pylut.compression.quantization import quantize_lut
+from soh_pylut.compression.quantization import quantize_compact_kan, quantize_lut
 from soh_pylut.deployment.codegen import (
     export_case_header,
     pack_signed_nibbles,
@@ -41,7 +41,7 @@ from soh_pylut.modeling.physics import PhysicsSOHModel
 from soh_pylut.runners.deploy import run_deploy
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.utils.io import write_yaml
-from workflows.deployment.stage import run_deployment_workflow
+from workflows.deployment.stage import collect_deployment_items, run_deployment_workflow
 
 
 def _make_small_physics_model(solution_u) -> PhysicsSOHModel:
@@ -106,7 +106,20 @@ def test_four_representations_export_and_host_parity(tmp_path: Path, bitwidth: i
     assert h_compact["status"] == "PASS"
     assert p_compact.payload_bytes < p_dense.payload_bytes
 
-    # 3. Float / Quantized LUT
+    # 3. Quantized Compact (仅量化 / 剪枝+量化 CompactKAN)
+    if bitwidth is not None:
+        q_compact = quantize_compact_kan(compact, bitwidth=bitwidth)
+        qc_asset = tmp_path / f"qcompact_{bitwidth}.pt"
+        save_model_asset(qc_asset, _make_small_physics_model(q_compact), CONTAINER_CFG)
+        loaded_qc = load_solution_for_deployment(asset_path=qc_asset, tag=f"qcompact_{bitwidth}")
+        assert loaded_qc.representation == "quantized_compact"
+        assert loaded_qc.bitwidth == bitwidth
+        p_qc = export_case_header(loaded_qc, target="rp2040", input_count=4, repeats=3, inner_iters=2)
+        h_qc = run_host_benchmark(p_qc, tmp_path / f"h_qc_{bitwidth}", repeats=3, inner_iters=2)
+        assert h_qc["status"] == "PASS"
+        assert h_qc["layer_max_abs"] < 1e-4
+
+    # 4. Float / Quantized LUT
     domains = trace_domains(compact, x_train)
     lut = build_float_lut(compact, domains, resolution=8)
     if bitwidth is not None:
@@ -372,3 +385,45 @@ def test_esp32s3_esptool_fast_flash(tmp_path: Path, monkeypatch):
     assert res["latency_median_us"] == pytest.approx(38.75)
     assert recorded_cmds and "/tmp/esptool.py" in recorded_cmds[0]
     assert "0x10000" in recorded_cmds[0]
+
+
+def test_collect_deployment_items_filters_by_compression_type(tmp_path: Path):
+    idx_path = tmp_path / "compressed_models.yaml"
+    dummy_assets = []
+    for i in range(5):
+        p = tmp_path / f"a{i}.pt"
+        p.write_bytes(b"pt")
+        dummy_assets.append(str(p))
+
+    write_yaml(idx_path, {
+        "models": [
+            {"tag": "prune_M50", "compression_type": "prune_only", "retention": 50.0, "resolution": None, "bitwidth": None, "asset": dummy_assets[0]},
+            {"tag": "quant_B8", "compression_type": "quant_only", "retention": 100.0, "resolution": None, "bitwidth": 8, "asset": dummy_assets[1]},
+            {"tag": "M100_R8_Bfloat", "compression_type": "lut_only", "retention": 100.0, "resolution": 8, "bitwidth": None, "asset": dummy_assets[2]},
+            {"tag": "M50_R8_Bfloat", "compression_type": "float_lut", "retention": 50.0, "resolution": 8, "bitwidth": None, "asset": dummy_assets[3]},
+            {"tag": "M50_R8_B4", "compression_type": "mrb_quant_lut", "retention": 50.0, "resolution": 8, "bitwidth": 4, "asset": dummy_assets[4]},
+        ]
+    })
+    repo = RepositoryContext(root=tmp_path, cwd=tmp_path, markers=())
+
+    # 默认（含 prune_only / quant_only / lut_only / mrb_quant_lut，不含剪枝×float_lut）
+    default_items = collect_deployment_items({
+        "compression_index": str(idx_path),
+        "include_prune_only": True,
+        "include_quant_only": True,
+        "include_lut_only": True,
+        "include_float_lut": False,
+        "include_mrb_quant_lut": True,
+    }, repo)
+    assert [it["tag"] for it in default_items] == ["prune_M50", "quant_B8", "M100_R8_Bfloat", "M50_R8_B4"]
+
+    # 开启全量 float_lut
+    all_items = collect_deployment_items({
+        "compression_index": str(idx_path),
+        "include_prune_only": True,
+        "include_quant_only": True,
+        "include_lut_only": True,
+        "include_float_lut": True,
+        "include_mrb_quant_lut": True,
+    }, repo)
+    assert len(all_items) == 5

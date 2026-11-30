@@ -11,6 +11,7 @@ import torch
 import yaml
 
 from soh_pylut.compression.artifacts import load_model_asset
+from soh_pylut.experiments.matrix import expand_matrix_jobs
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.runners.components import build_model
@@ -135,6 +136,14 @@ def test_compression_rejects_resume_before_overwriting_any_source_files(reposito
     assert file_hashe(checkpoint) == before
 
 
+def test_formal_compression_matrix_covers_148_unique_configs():
+    matrix_cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="matrix/soh_compression"))["matrix"]
+    jobs, params = expand_matrix_jobs(matrix_cfg)
+    # 5 仅剪枝 + 3 仅量化 + 35 Float LUT + 105 M×R×B 量化 LUT = 148
+    assert len(jobs) == 148
+    assert len({tuple(sorted(p.items())) for p in params}) == 148
+
+
 def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypatch):
     context, checkpoint, _ = repository
     wf_cfg = to_plain_dict(compose_config(
@@ -142,7 +151,7 @@ def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypat
         config_name="workflow/soh_compression",
         overrides=[
             f"compress.source_checkpoint={checkpoint.relative_to(context.root)}",
-            'compress.overrides=["matrix.grids.compression.retention_percentage=[25.0]","matrix.grids.compression.resolution=[2]","matrix.grids.compression.quantization_bit=[null,4]"]',
+            'compress.overrides=["matrix.grids=[{compression:{retention_percentage:[25.0],resolution:[2],quantization_bit:[null,4]}},{compression:{retention_percentage:[100.0],resolution:[null],quantization_bit:[null,8]}}]"]',
             "evaluation.oracle_samples=2",
             "evaluation.max_pairs=6",
         ],
@@ -157,19 +166,26 @@ def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypat
     monkeypatch.setattr(np, "load", tracked_load)
     result = MODULE.run_compression_workflow(wf_cfg, context=context)
     assert result["status"] == "success"
-    assert result["model_count"] == 2
+    assert result["compressed_count"] == 4
+    assert result["model_count"] == 5  # 1 dense_pikan + 4 compressed
     assert all(Path(path).name in ("train.npz", "val.npz") for path in loaded_paths)
     summary_csv = Path(result["summary_csv"])
     summary_yaml = Path(result["summary_yaml"])
     assert summary_csv.is_file()
     assert summary_yaml.is_file()
     rows = yaml.safe_load(summary_yaml.read_text(encoding="utf-8"))
-    assert [row["tag"] for row in rows] == ["M25_R2_Bfloat", "M25_R2_B4"]
+    assert [row["tag"] for row in rows] == [
+        "dense_pikan", "M25_R2_Bfloat", "M25_R2_B4", "prune_M100", "quant_B8",
+    ]
+    assert [row["compression_type"] for row in rows] == [
+        "dense", "float_lut", "mrb_quant_lut", "prune_only", "quant_only",
+    ]
     assert all(row["count"] == 6.0 for row in rows)
+    assert Path(result["evaluation"]["val"]["degradation_csv"]).is_file()
 
     resumed = MODULE.run_compression_workflow({}, context=context, resume_dir=Path(result["output_dir"]))
     assert resumed["status"] == "success"
-    assert resumed["model_count"] == 2
+    assert resumed["model_count"] == 5
 
 
 def test_quantization_only_and_pruned_quantization_without_lut(repository, monkeypatch):

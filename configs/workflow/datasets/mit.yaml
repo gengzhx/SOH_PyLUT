@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+workflow:
+  name: mit_pipeline
+
+dataset: MIT
+dataset_root: data/processed/mit_battery_v001

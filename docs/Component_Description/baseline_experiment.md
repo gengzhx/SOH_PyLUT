@@ -1,13 +1,10 @@
-# HUST 六模型正式基线实验
+# 数据集通用六模型正式基线实验
 
 ## 1. 职责与边界
 
-`workflows/baseline/run.py` 串联 PINN/PIKAN 损失系数搜索、六模型多 seed 独立训练，
-并分别评价搜索与训练产生的最佳 checkpoint。它复用 `run_experiment → run_hpo/run_train`，
-不实现独立训练循环，也不使用测试结果反向选择系数或模型。
+`workflows/baseline/run.py` 面向任意已构建 SOH 数据集（默认 HUST，可通过 `dataset` 与 `dataset_root` 切换）串联 PINN/PIKAN 损失系数搜索、六模型多 seed 独立训练，并统一评价搜索与训练产生的所有最佳 checkpoint 的性能指标与模型体积。它复用 `run_experiment → run_hpo/run_train`，不实现独立训练循环，也不使用测试结果反向选择系数或模型。
 
-当前流程保存逐训练实例的指标，不计算跨 seed 统计、不判定模型胜出，
-也不自动把结果归档到 `record/`。小规模功能验证不等于 116 次正式训练已经完成。
+每次运行在导出评价表（`summary.yaml`、`summary.csv`、`grouped_summary.csv`、`per_battery_metrics.csv`）的同时生成 `trained_models.yaml`，自动标出 `pikan_seed0_checkpoint` 供下游压缩工作流直接引用。本流程不自动归档到 `record/`。
 
 ## 2. 入口与配置
 
@@ -45,11 +42,13 @@
 | 字段 | 用途 |
 | --- | --- |
 | `workflow.name`、`workflow.output_dir` | 运行名称与运行目录根路径 |
+| `dataset`、`dataset_root` | 目标数据集标识与数据版本路径；自动注入 HPO trial 与最终训练的 `data.dataset_root` |
+| `search.enabled`、`search.preset_best_params` | 是否执行 HPO；关闭时可直接传入预设参数进行训练 |
 | `search.config_name`、`train.config_name` | 引用两份独立实验清单，由 `prepare_baseline()` 加载并保存快照 |
 | `search.overrides`、`train.overrides` | 仅覆盖各自引用的实验清单 |
 | `train.seeds` | 每个 seed 执行一次完整的六模型清单，分别保存实验记录 |
 | `train.training_overrides` | 仅覆盖最终训练配方；不会传给 HPO 内部训练 |
-| `summary.split` | 搜索与最终训练 checkpoint 共用的评价角色：`val` 或 `test` |
+| `summary.split`、`summary.splits` | 评价角色（支持单 split 或 `[val, test]` 多 split） |
 
 当前 YAML 中的 `workflow.export_dir` 尚未被入口消费。
 
@@ -125,22 +124,18 @@ $$
 
 ```text
 config.yaml
+trained_models.yaml                  # 模型索引与 pikan_seed0_checkpoint 引用
 experiments/
     search/experiment_result.yaml
     final/seed_<seed>/experiment_result.yaml
 evaluation/
-    search/summary.yaml
-    train/summary.yaml
+    search/{summary.yaml,summary.csv,grouped_summary.csv,per_battery_metrics.csv}
+    train/{summary.yaml,summary.csv,grouped_summary.csv,per_battery_metrics.csv}
 ```
 
-每份 `summary.yaml` 是 `{模型序号: {config, path, metrics}}` 的映射，整数键各自从 `1` 开始。
-`config` 是实际训练使用的完整解析配置（含 `run.seed`），`path` 指向最佳 checkpoint，
-`metrics` 保存回归指标、样本数和拐点误差。搜索组按 HPO job 顺序，训练组先按 seed、
-再按训练 job 顺序；默认预算完成后分别有 2 条和 18 条记录。
+每份 `summary.yaml` 是 `{模型序号: {model, seed, config, path, metrics, size}}` 的映射，整数键各自从 `1` 开始；`summary.csv` 与 `grouped_summary.csv` 分别记录单实例和跨 seed 聚合的性能指标（回归 + 拐点/动力学指标）与模型体积（`parameter_count`、`parameter_bytes`、`model_state_bytes`、`solution_state_bytes`、`checkpoint_bytes`）。
 
-`run_baseline()` 返回 `output_dir`、`search_result`、按 seed 索引的 `training_results`、
-以及以 `search`、`train` 为键的 `evaluation_summaries`。公共 runner 仍按各自配置
-保存 checkpoint、job 配置和 HPO 结果，workflow 不另存冻结清单，也不复制权重。
+`run_baseline()` 返回 `output_dir`、`dataset`、`trained_models_index`、`pikan_seed0_checkpoint`、`search_result`、`training_results`、`evaluation_summaries` 与 `evaluation_csvs`。公共 runner 仍按各自配置保存 checkpoint、job 配置和 HPO 结果。
 
 ## 5. 验证与限制
 

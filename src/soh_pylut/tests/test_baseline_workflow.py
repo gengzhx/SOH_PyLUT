@@ -290,13 +290,18 @@ def test_real_workflow_passes_best_params_and_writes_two_evaluation_summaries(ba
     assert len(train_dirs) == 2 * len(MODELS)
 
     evaluation_dir = Path(result["output_dir"]) / "evaluation"
+    trained_index = read_yaml(result["trained_models_index"])
+    assert trained_index["dataset"] == "HUST"
+    assert Path(trained_index["pikan_seed0_checkpoint"]).is_file()
+    assert result["pikan_seed0_checkpoint"] == trained_index["pikan_seed0_checkpoint"]
+
     for group, models in (("search", search_models), ("train", train_models)):
         summary_path = Path(result["evaluation_summaries"][group])
         assert summary_path == evaluation_dir / group / "summary.yaml"
         summary = read_yaml(summary_path)
         assert list(summary) == list(range(1, len(models) + 1))
         for row, (config, checkpoint) in zip(summary.values(), models, strict=True):
-            assert set(row) == {"config", "path", "metrics"}
+            assert set(row) == {"model", "seed", "config", "path", "metrics", "size"}
             assert row["config"] == config
             assert row["path"] == checkpoint
             assert Path(row["path"]).is_file()
@@ -305,9 +310,17 @@ def test_real_workflow_passes_best_params_and_writes_two_evaluation_summaries(ba
                 assert math.isfinite(metrics[f"test/y/{metric}"])
             assert metrics["test/y/count"] == test_count
             assert 0 <= metrics["knee_error_percent"] <= 100
-    assert {path for path in evaluation_dir.rglob("*") if path.is_file()} == {
-        Path(path) for path in result["evaluation_summaries"].values()
-    }
+            assert row["size"]["parameter_count"] > 0
+            assert row["size"]["solution_state_bytes"] > 0
+            assert row["size"]["checkpoint_bytes"] > 0
+        assert (evaluation_dir / group / "summary.csv").is_file()
+        assert (evaluation_dir / group / "grouped_summary.csv").is_file()
+        assert (evaluation_dir / group / "per_battery_metrics.csv").is_file()
+
+    train_csv = pd.read_csv(result["evaluation_csvs"]["train"])
+    assert len(train_csv) == 2 * len(MODELS)
+    grouped_csv = pd.read_csv(result["evaluation_csvs"]["train_grouped"])
+    assert set(grouped_csv["model"]) == set(MODELS)
 
 
 def test_workflow_failure_stops_before_evaluation(baseline_workflow_run, monkeypatch):

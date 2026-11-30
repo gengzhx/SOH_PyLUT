@@ -193,19 +193,21 @@ runs/workflows/compression/<workflow.name>/<id>/
 ├── config.yaml
 ├── matrix/                       # run_matrix 运行目录（支持逐组合断点续跑）
 ├── compression_runs/             # 每个组合的单次转换目录
-├── compressed_models.yaml        # 全部组合完成后写入 models 列表
+├── compressed_models.yaml        # 全部组合完成后写入 models 列表（含 compression_type）
 └── evaluation/
-    ├── summary.csv
-    └── summary.yaml
+    ├── summary.csv               # 主 split 汇总（含 dense_pikan 对照与 148 压缩资产）
+    ├── summary.yaml
+    └── <split>/
+        ├── summary.csv
+        ├── summary.yaml
+        ├── per_battery_metrics.csv
+        └── compression_degradation.csv
 ```
 
-转换完毕后，评价从源训练配置定位数据版本，仅读取 `evaluation.split`（默认 `val`）
-的 x1/y1。`evaluation.device`、`batch_size` 和 `oracle_samples` 控制评价执行，
-`max_pairs` 限制该 split 的 pair 前缀。每行记录标签、split、M/R/B、asset、
-MAE/MAPE/MSE/RMSE/count，以及可用的活动边数和部署张量字节数；SOH 和 MAPE 使用比例单位。
-底层 `evaluate_solution` 仍可计算逐层 clamp、饱和、溢出和整数 oracle 诊断，
-但 workflow 不保存这些诊断或逐样本预测，也不做父资产比较和自动选模。
-返回值包含 `status`、`output_dir`、`model_count`、`summary_csv` 和 `summary_yaml`。
+默认矩阵 `configs/matrix/soh_compression.yaml` 由 4 个子网格组成，共展开 **148 个唯一压缩资产**：5 个仅剪枝（`prune_only`）、3 个仅量化（`quant_only`：`B4/B8/B16`）、35 个 Float LUT 对照（`lut_only` 7 个 + `float_lut` 28 个）以及 105 个 `M × R × B` 量化 LUT（`mrb_quant_lut`）。支持通过 `compress.trained_model_index`（读取 `pikan_seed0_checkpoint`）或 `compress.source_checkpoint` 指定源模型。
+
+转换完毕后，评价从源训练配置定位数据版本，按 `evaluation.splits`（或单 `evaluation.split`）先评价源 `dense_pikan` 基线，再逐个加载压缩资产计算回归指标、逐电池动力学/拐点指标、表示成本（`representation_cost` / `tensor_bytes`）与相对稠密模型的 `compression_degradation.csv`。
+返回值包含 `status`、`dataset`、`output_dir`、`source_checkpoint`、`compression_index`、`compressed_count`、`model_count`、`summary_csv`、`summary_yaml` 和 `evaluation`。
 
 `--resume` 重读原目录的 `config.yaml`，不应用新配置或覆盖。存在
 `compressed_models.yaml` 时直接复用索引并重做评价；索引不存在时通过 `run_matrix`
@@ -223,7 +225,7 @@ MAE/MAPE/MSE/RMSE/count，以及可用的活动边数和部署张量字节数；
 ```bash
 uv run --frozen python workflows/compression/run.py \
   compress.source_checkpoint=runs/soh_pikan/TRAIN_RUN/checkpoints/best.ckpt \
-  'compress.overrides=["matrix.grids.compression.retention_percentage=[100.0]","matrix.grids.compression.resolution=[2]","matrix.grids.compression.quantization_bit=[null,4,8,16]"]' \
+  'compress.overrides=["matrix.grids=[{compression:{retention_percentage:[100.0],resolution:[2],quantization_bit:[null,4,8,16]}}]"]' \
   evaluation.max_pairs=128
 ```
 
@@ -274,5 +276,4 @@ uv run --frozen pytest -q src/soh_pylut/tests/test_compression.py src/soh_pylut/
 Val 的 MAE/MAPE/MSE/RMSE 均为有限值。另经 CLI 验证 M100/R2 的四种表示均能写出 Val 汇总。
 旧版 R32 固定配额对照及 GPU 结果不用于证明现行剪枝策略或工作流已验收。
 正式数据上的精度、Test 性能和 MCU 部署未验证；CPU fixture 不能代替正式结果。
-Baseline 与 Compression 的入口均通过 `from stage import ...` 加载同名模块，
-在同一 Python 进程收集两个 workflow 的测试会发生模块名冲突；上述通过结果来自独立进程。
+- 已通过绝对包路径导入重构（`workflows._common`、`workflows.compression.*`），同一 Python 进程可同时导入和运行多个 workflow 而不产生模块名冲突；148 组矩阵展开与四类子网格端到端工作流已在 CPU fixture 测试中验证。

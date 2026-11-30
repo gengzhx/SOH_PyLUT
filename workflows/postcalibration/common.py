@@ -1,43 +1,27 @@
-"""后校准工作流共用逻辑：目录快照、压缩资产筛选、资产固化导出与阶段评估。"""
+"""后校准工作流共用逻辑：目录快照、量化 LUT 资产筛选、资产固化导出与阶段评估。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
-from datetime import UTC, datetime
 from pathlib import Path
+import sys
 from typing import Any
-from uuid import uuid4
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from soh_pylut.compression.artifacts import export_calibrated_asset
-from soh_pylut.evaluation.postcalibration import evaluate_postcalibration_assets
+from soh_pylut.evaluation.postcalibration import (
+    evaluate_postcalibration_assets,
+    infer_physics_condition,
+)
 from soh_pylut.runners.matrix import run_matrix
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.runtime.paths import resolve_path
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import read_yaml, write_yaml
-
-
-def prepare_workflow_dir(
-    cfg: Mapping[str, Any],
-    repository: RepositoryContext,
-    resume_dir: Path | None = None,
-) -> tuple[Path, dict[str, Any]]:
-    """创建工作流目录并保存 config.yaml 快照；续跑时直接读取原快照。"""
-    if resume_dir is not None:
-        output = resolve_path(repository.root, resume_dir)
-        return output, read_yaml(output / "config.yaml")
-
-    workflow = cfg["workflow"]
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    run_id = f"{timestamp}-{uuid4().hex[:8]}"
-    output = resolve_path(
-        repository.root,
-        Path(workflow["output_dir"]) / workflow["name"] / run_id,
-    )
-    output.mkdir(parents=True, exist_ok=False)
-    write_yaml(output / "config.yaml", deepcopy(dict(cfg)))
-    return output, deepcopy(dict(cfg))
+from workflows._common import prepare_workflow_dir
 
 
 def load_compression_items(
@@ -47,7 +31,7 @@ def load_compression_items(
     tags: Sequence[str] | None = None,
     include_float: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """从 compressed_models.yaml 构造矩阵 items 与未校准对照模型列表。"""
+    """从 compressed_models.yaml 筛选量化 LUT（105 配置）为矩阵 items，并构造未校准对照列表。"""
     resolved_index = resolve_path(repository.root, index_path)
     entries = read_yaml(resolved_index)["models"]
     selected_tags = set(tags) if tags is not None else None
@@ -57,7 +41,10 @@ def load_compression_items(
 
     for entry in entries:
         tag = entry["tag"]
-        bitwidth = entry["bitwidth"]
+        resolution = entry.get("resolution")
+        bitwidth = entry.get("bitwidth")
+        if resolution is None:
+            continue
         if selected_tags is not None and tag not in selected_tags:
             continue
 
@@ -70,10 +57,13 @@ def load_compression_items(
                     "source_tag": tag,
                     "method": "float_lut",
                     "retention": entry["retention"],
-                    "resolution": entry["resolution"],
+                    "resolution": resolution,
                     "bitwidth": None,
                     "train_battery_count": None,
                     "label_fraction": None,
+                    "physics_scale": None,
+                    "shuffle_physics": False,
+                    "physics_condition": "float_lut",
                     "seed": None,
                     "asset": asset,
                     "run_dir": entry.get("run_dir"),
@@ -87,7 +77,7 @@ def load_compression_items(
             "metadata": {
                 "source_tag": tag,
                 "retention": entry["retention"],
-                "resolution": entry["resolution"],
+                "resolution": resolution,
                 "bitwidth": bitwidth,
                 "source_asset": asset,
             },
@@ -98,10 +88,13 @@ def load_compression_items(
             "source_tag": tag,
             "method": "none",
             "retention": entry["retention"],
-            "resolution": entry["resolution"],
+            "resolution": resolution,
             "bitwidth": bitwidth,
             "train_battery_count": None,
             "label_fraction": None,
+            "physics_scale": None,
+            "shuffle_physics": False,
+            "physics_condition": "none",
             "seed": None,
             "asset": asset,
             "run_dir": entry.get("run_dir"),
@@ -137,16 +130,26 @@ def records_to_models(
         if record["status"] != "success" or record["artifact"] is None:
             continue
         params = record["params"]
+        method = params["task.method"]
+        physics_scale = params.get("task.physics_scale", 1.0)
+        shuffle_physics = bool(params.get("data.shuffle_physics", False))
         models.append({
             "id": record["name"],
             "stage": stage,
             "source_tag": params["source_tag"],
-            "method": params["task.method"],
+            "method": method,
             "retention": params["retention"],
             "resolution": params["resolution"],
             "bitwidth": params["bitwidth"],
             "train_battery_count": params.get("data.train_battery_count"),
             "label_fraction": params.get("data.label_fraction"),
+            "physics_scale": physics_scale,
+            "shuffle_physics": shuffle_physics,
+            "physics_condition": infer_physics_condition({
+                "method": method,
+                "physics_scale": physics_scale,
+                "shuffle_physics": shuffle_physics,
+            }),
             "seed": params.get("run.seed"),
             "asset": record["artifact"],
             "run_dir": record["run_dir"],
@@ -162,10 +165,14 @@ def run_stage_matrix_and_eval(
     output: Path,
     stage: str,
     tags: Sequence[str] | None = None,
+    include_float: bool = False,
 ) -> dict[str, Any]:
     """公共阶段执行：筛选压缩资产 → run_matrix 批量后校准 → 保存索引 → 阶段内统计。"""
     matrix_items, baseline_models = load_compression_items(
-        cfg["compression_index"], repository, tags=tags, include_float=False,
+        cfg["compression_index"],
+        repository,
+        tags=tags,
+        include_float=include_float,
     )
 
     index_path = output / "calibrated_models.yaml"
@@ -192,7 +199,14 @@ def run_stage_matrix_and_eval(
             artifact_exporter=make_asset_exporter(),
         )
         calibrated_models = records_to_models(matrix_res["records"], stage=stage)
-        write_yaml(index_path, {"stage": stage, "models": calibrated_models})
+        write_yaml(
+            index_path,
+            {
+                "dataset": cfg.get("dataset"),
+                "stage": stage,
+                "models": calibrated_models,
+            },
+        )
 
     eval_cfg = cfg["evaluation"]
     eval_summary = {}
@@ -210,6 +224,7 @@ def run_stage_matrix_and_eval(
 
     return {
         "status": "success",
+        "dataset": cfg.get("dataset"),
         "stage": stage,
         "output_dir": str(output),
         "calibrated_count": len(calibrated_models),

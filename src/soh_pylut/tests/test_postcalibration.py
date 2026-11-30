@@ -109,6 +109,28 @@ def postcal_repo(tmp_path):
             "asset": res["asset"],
         })
 
+    # 再加入一个仅量化 CompactKAN 条目，验证后校准 LUT 网格会自动过滤掉非 LUT 资产
+    quant_only_cfg = to_plain_dict(compose_config(
+        tmp_path / "configs",
+        config_name="compress",
+        overrides=[
+            f"source.checkpoint={checkpoint.relative_to(tmp_path)}",
+            "compression.retention_percentage=null",
+            "compression.resolution=null",
+            "compression.quantization_bit=8",
+        ],
+    ))
+    q_res = run_compress(quant_only_cfg, context=repository)
+    entries.append({
+        "tag": "quant_B8",
+        "compression_type": "quant_only",
+        "retention": 100.0,
+        "resolution": None,
+        "bitwidth": 8,
+        "run_dir": q_res["run_dir"],
+        "asset": q_res["asset"],
+    })
+
     index_path = tmp_path / "runs/compressed_models.yaml"
     write_yaml(index_path, {"models": entries})
     return repository, index_path, entries
@@ -120,16 +142,29 @@ def test_formal_postcalibration_matrix_and_workflow_configs():
     # 3 methods × 3 seeds = 9
     assert len(jobs) == 9
 
-    budget_cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="matrix/soh_postcalibration_budget"))["matrix"]
-    budget_jobs, budget_params = expand_matrix_jobs(budget_cfg)
-    # 切片 1: 2 methods × 5 counts × 3 seeds (30) + physics_only × 5 counts × 3 seeds (15)
-    # 切片 2: 2 methods × 4 fractions × 3 seeds (24)，与切片 1 重叠的 (null, 1.0) 共 2×3=6 个被去重 → 30+15+24-6 = 63
-    assert len(budget_jobs) == 63
-    assert len({tuple(sorted(p.items())) for p in budget_params}) == 63
+    bat_cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="matrix/soh_postcalibration_battery_budget"))["matrix"]
+    bat_jobs, bat_params = expand_matrix_jobs(bat_cfg)
+    # 2 methods × 5 counts × 3 seeds = 30
+    assert len(bat_jobs) == 30
+    assert len({tuple(sorted(p.items())) for p in bat_params}) == 30
+
+    lbl_cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="matrix/soh_postcalibration_label_budget"))["matrix"]
+    lbl_jobs, lbl_params = expand_matrix_jobs(lbl_cfg)
+    # 2 methods × 6 fractions × 3 seeds (36) + physics_only × 1 × 3 seeds (3) = 39
+    assert len(lbl_jobs) == 39
+    assert len({tuple(sorted(p.items())) for p in lbl_params}) == 39
+
+    wp_cfg = to_plain_dict(compose_config(ROOT / "configs", config_name="matrix/soh_postcalibration_wrong_physics"))["matrix"]
+    wp_jobs, wp_params = expand_matrix_jobs(wp_cfg)
+    # 5 物理条件 × 2 电池数 × 3 seeds = 30
+    assert len(wp_jobs) == 30
+    assert len({tuple(sorted(p.items())) for p in wp_params}) == 30
 
     for name in (
         "workflow/soh_postcalibration_grid",
-        "workflow/soh_postcalibration_budget",
+        "workflow/soh_postcalibration_battery_budget",
+        "workflow/soh_postcalibration_label_budget",
+        "workflow/soh_postcalibration_wrong_physics",
         "workflow/soh_postcalibration_eval",
     ):
         wf = to_plain_dict(compose_config(
@@ -140,13 +175,15 @@ def test_formal_postcalibration_matrix_and_workflow_configs():
         assert "workflow" in wf
 
 
-def test_three_step_postcalibration_workflows_end_to_end(postcal_repo):
+def test_postcalibration_workflows_end_to_end(postcal_repo):
     repository, index_path, entries = postcal_repo
     grid_mod = _load_workflow("postcal_grid", "workflows/postcalibration/run_grid.py")
-    budget_mod = _load_workflow("postcal_budget", "workflows/postcalibration/run_budget.py")
+    bat_mod = _load_workflow("postcal_bat", "workflows/postcalibration/run_battery_budget.py")
+    lbl_mod = _load_workflow("postcal_lbl", "workflows/postcalibration/run_label_budget.py")
+    wp_mod = _load_workflow("postcal_wp", "workflows/postcalibration/run_wrong_physics.py")
     eval_mod = _load_workflow("postcal_eval", "workflows/postcalibration/run_evaluate.py")
 
-    # Step 1: 仅消费 2 个量化资产（B4/B8，自动过滤 Bfloat），跑 3 种方法 × 1 seed
+    # Step 1: 仅消费 2 个量化 LUT 资产（自动过滤 Bfloat 与 quant_B8），跑 3 种方法 × 1 seed
     grid_wf_cfg = to_plain_dict(compose_config(
         repository.root / "configs",
         config_name="workflow/soh_postcalibration_grid",
@@ -165,9 +202,9 @@ def test_three_step_postcalibration_workflows_end_to_end(postcal_repo):
 
     step1_dir = Path(step1["output_dir"])
     val_eval = step1["evaluation"]["val"]
-    assert val_eval["model_count"] == 2 + 6  # 2 uncalibrated + 6 calibrated
+    assert val_eval["model_count"] == 1 + 2 + 6  # 1 float + 2 uncalibrated + 6 calibrated
     runs_df = pd.read_csv(val_eval["runs_csv"])
-    assert set(runs_df["method"]) == {"none", "data_only", "data_physics", "physics_only"}
+    assert set(runs_df["method"]) == {"float_lut", "none", "data_only", "data_physics", "physics_only"}
     assert runs_df["rmse"].notna().all()
     assert runs_df["deployment_tensor_bytes"].notna().all()
     assert Path(val_eval["comparisons_csv"]).is_file()
@@ -177,49 +214,93 @@ def test_three_step_postcalibration_workflows_end_to_end(postcal_repo):
     step1_resumed = grid_mod.run_grid_workflow({}, context=repository, resume_dir=step1_dir)
     assert step1_resumed["calibrated_count"] == 6
 
-    # Step 2: 挑选代表性配置 M25_R2_B8，跑不同电池数与标签比例
-    budget_wf_cfg = to_plain_dict(compose_config(
+    # Step 2a: 电池块数预算
+    bat_wf_cfg = to_plain_dict(compose_config(
         repository.root / "configs",
-        config_name="workflow/soh_postcalibration_budget",
+        config_name="workflow/soh_postcalibration_battery_budget",
         overrides=[
             f"compression_index={index_path.relative_to(repository.root)}",
             "selection.tags=[M25_R2_B8]",
             "evaluation.oracle_samples=4",
         ],
     ))
-    budget_wf_cfg["matrix"]["overrides"] = [
+    bat_wf_cfg["matrix"]["overrides"] = [
         'matrix.fixed_overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16"]',
-        'matrix.grids=[{task:{method:[data_physics]},data:{label_fraction:[1.0],train_battery_count:[1,null]},run:{seed:[0]}},{task:{method:[data_physics]},data:{label_fraction:[0.5,1.0],train_battery_count:[null]},run:{seed:[0]}}]',
+        'matrix.grids=[{task:{method:[data_physics]},data:{label_fraction:[1.0],train_battery_count:[1,null]},run:{seed:[0]}}]',
     ]
-    step2 = budget_mod.run_budget_workflow(budget_wf_cfg, context=repository)
-    assert step2["status"] == "success"
-    # (1, 1.0), (null, 1.0), (null, 0.5) 共 3 组（重叠点自动去重）
-    assert step2["calibrated_count"] == 3
+    step2_bat = bat_mod.run_battery_budget_workflow(bat_wf_cfg, context=repository)
+    assert step2_bat["status"] == "success"
+    assert step2_bat["calibrated_count"] == 2
+
+    # Step 2b: 标签比例预算
+    lbl_wf_cfg = to_plain_dict(compose_config(
+        repository.root / "configs",
+        config_name="workflow/soh_postcalibration_label_budget",
+        overrides=[
+            f"compression_index={index_path.relative_to(repository.root)}",
+            "selection.tags=[M25_R2_B8]",
+            "evaluation.oracle_samples=4",
+        ],
+    ))
+    lbl_wf_cfg["matrix"]["overrides"] = [
+        'matrix.fixed_overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16"]',
+        'matrix.grids=[{task:{method:[data_only]},data:{label_fraction:[0.05,1.0],train_battery_count:[null]},run:{seed:[0]}},{task:{method:[physics_only]},data:{label_fraction:[0.0],train_battery_count:[null]},run:{seed:[0]}}]',
+    ]
+    step2_lbl = lbl_mod.run_label_budget_workflow(lbl_wf_cfg, context=repository)
+    assert step2_lbl["status"] == "success"
+    assert step2_lbl["calibrated_count"] == 3
+
+    # Step 2c: 错误物理负对照（验证 5 种 physics_condition 分组不碰撞且 physics_advantage 正确）
+    wp_wf_cfg = to_plain_dict(compose_config(
+        repository.root / "configs",
+        config_name="workflow/soh_postcalibration_wrong_physics",
+        overrides=[
+            f"compression_index={index_path.relative_to(repository.root)}",
+            "selection.tags=[M25_R2_B8]",
+            "evaluation.oracle_samples=4",
+        ],
+    ))
+    wp_wf_cfg["matrix"]["overrides"] = [
+        'matrix.fixed_overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16"]',
+        'matrix.grids=[{task:{method:[data_only],physics_scale:[1.0]},data:{label_fraction:[1.0],train_battery_count:[null],shuffle_physics:[false]},run:{seed:[0]}},{task:{method:[data_physics],physics_scale:[1.0,0.7]},data:{label_fraction:[1.0],train_battery_count:[null],shuffle_physics:[false]},run:{seed:[0]}},{task:{method:[data_physics],physics_scale:[1.0]},data:{label_fraction:[1.0],train_battery_count:[null],shuffle_physics:[true]},run:{seed:[0]}}]',
+    ]
+    step2_wp = wp_mod.run_wrong_physics_workflow(wp_wf_cfg, context=repository)
+    assert step2_wp["status"] == "success"
+    assert step2_wp["calibrated_count"] == 4
+    wp_summary_df = pd.read_csv(step2_wp["evaluation"]["val"]["summary_csv"])
+    assert {"data_only", "normal", "scale_0.7", "shuffled"} <= set(wp_summary_df["physics_condition"])
+    wp_adv_df = pd.read_csv(step2_wp["evaluation"]["val"]["physics_advantage_csv"])
+    assert set(wp_adv_df["physics_condition"]) == {"normal", "scale_0.7", "shuffled"}
 
     # 验证导出资产可独立加载且 DDMM 保持冻结
     source_model = load_model_asset(entries[2]["asset"])
-    cal_model = load_model_asset(pd.read_csv(step2["evaluation"]["val"]["runs_csv"]).iloc[-1]["asset"])
+    cal_model = load_model_asset(pd.read_csv(step2_bat["evaluation"]["val"]["runs_csv"]).iloc[-1]["asset"])
     assert isinstance(cal_model.solution_u, LUTKAN)
     for k, v in source_model.dynamical_F.state_dict().items():
         assert torch.equal(v, cal_model.dynamical_F.state_dict()[k])
 
-    # Step 3: 汇总未校准（含 Float LUT）+ Step 1 + Step 2，在 val/test 统一评价
+    # Step 3: 汇总未校准（含 Float LUT）+ Step 1 + Step 2a/2b/2c，在 val/test 统一评价
     eval_wf_cfg = to_plain_dict(compose_config(
         repository.root / "configs",
         config_name="workflow/soh_postcalibration_eval",
         overrides=[
             f"compression_index={index_path.relative_to(repository.root)}",
-            f"calibrated_indices=[{Path(step1['calibrated_index']).relative_to(repository.root)},{Path(step2['calibrated_index']).relative_to(repository.root)}]",
+            "calibrated_indices=["
+            f"{Path(step1['calibrated_index']).relative_to(repository.root)},"
+            f"{Path(step2_bat['calibrated_index']).relative_to(repository.root)},"
+            f"{Path(step2_lbl['calibrated_index']).relative_to(repository.root)},"
+            f"{Path(step2_wp['calibrated_index']).relative_to(repository.root)}"
+            "]",
             "evaluation.oracle_samples=4",
         ],
     ))
     step3 = eval_mod.run_evaluate_workflow(eval_wf_cfg, context=repository)
     assert step3["status"] == "success"
-    assert step3["baseline_count"] == 3  # Bfloat + B4 + B8
-    assert step3["calibrated_count"] == 9  # 6 + 3
+    assert step3["baseline_count"] == 3  # Bfloat + B4 + B8 (quant_B8 excluded)
+    assert step3["calibrated_count"] == 6 + 2 + 3 + 4
     for split in ("val", "test"):
         split_summary = step3["evaluation"][split]
-        assert split_summary["model_count"] == 12
+        assert split_summary["model_count"] == 18
         assert Path(split_summary["summary_csv"]).is_file()
         assert Path(split_summary["comparisons_csv"]).is_file()
         assert Path(split_summary["per_battery_csv"]).is_file()

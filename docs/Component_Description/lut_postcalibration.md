@@ -11,10 +11,12 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 单次剪枝微调（`postcalibration/single_pruned`）与单次量化校准（`postcalibration/single_lut`）
 均继承 `configs/postcalibrate.yaml` 并使用公共 `run_train`（`dltrain`），输入单文件 `.pt` 压缩资产。
 
-**阶段编排：** 批量后校准已拆分为三个独立可运行的脚本（均基于通用 `run_matrix` 与统一评估原语）：
-1. `workflows/postcalibration/run_grid.py`：105 个量化配置（5 `M` × 7 `R` × 3 `B`，自动跳过 Float LUT）× 3 方法 × 3 seeds 全量后校准及本阶段统计；
-2. `workflows/postcalibration/run_budget.py`：代表性配置在不同训练电池数（`[1, 2, 3, 6, null]`）与不同标签比例（`[0.1, 0.25, 0.5, 1.0]`）下的预算矩阵及本阶段统计；
-3. `workflows/postcalibration/run_evaluate.py`：合并未校准参照（含 Float LUT）与各校准阶段资产，在 `val`/`test` 上输出完整对比表与逐电池绘图数据。
+**阶段编排：** 批量后校准已拆分为五个独立可运行的阶段脚本（均基于通用 `run_matrix`、自动过滤仅剪枝/仅量化与 Float LUT 而聚焦 105 量化 LUT 网格）：
+1. `workflows/postcalibration/run_grid.py`：105 个量化 LUT 配置 × 3 方法（`data_only` / `data_physics` 满标签 + `physics_only` 零标签）× 3 seeds 全量后校准；
+2. `workflows/postcalibration/run_battery_budget.py`：105 网格 × 训练电池块数 `[1, 2, 3, 6, null]` × `data_only`/`data_physics` × 3 seeds；
+3. `workflows/postcalibration/run_label_budget.py`：固定全部训练电池，105 网格 × 监督标签比例 `[1%, 2%, 5%, 10%, 20%, 100%]` × `data_only`/`data_physics` + `0%` `physics_only` 参考 × 3 seeds；
+4. `workflows/postcalibration/run_wrong_physics.py`：HUST 代表性面板（`M100_R16_B8`、`M25_R8_B4`、`M12.5_R4_B4`）× `[1, null]` 电池 × 5 组物理条件（纯数据、正常物理、同电池打乱、0.7× 与 1.3× 缩放）× 3 seeds；
+5. `workflows/postcalibration/run_evaluate.py`：合并未校准参照（含 Float LUT）与各后校准阶段资产，在 `val`/`test` 上输出完整汇总与配对对比表。
 
 参考行为与许可边界见 [参考索引](../../reference_code/INDEX.md)；不导入参考包、
 复制其 epoch 引擎或把历史精度作为验收阈值。
@@ -28,16 +30,18 @@ Postcalibration 统一负责活动边紧凑模型和 B4/B8/B16 LUT 的训练恢�
 | `src/soh_pylut/tasks/postcalibration_task.py` | 无 mask 双端点监督/PDE/锚点/可选单调损失、自动优化与步后 `LUTKAN` 投影 |
 | `src/soh_pylut/compression/artifacts.py` | 单文件 `.pt` 资产加载/保存与 `export_calibrated_asset`（加载 `best.ckpt` 并固化整数编码） |
 | `src/soh_pylut/evaluation/postcalibration.py` | 统一加载单文件 `asset.pt` 计算回归、逐电池拐点、数值诊断、表示成本、配对增益与多 seed 汇总 |
-| `workflows/postcalibration/common.py` | 压缩索引筛选、矩阵构建、`asset.pt` 导出回调与阶段评估复用 |
-| `workflows/postcalibration/run_grid.py` | Step 1：105 量化配置 × 3 方法 × 3 seeds 全量后校准与阶段统计 |
-| `workflows/postcalibration/run_budget.py` | Step 2：代表性配置在不同电池数与标签比例下的后校准与阶段统计 |
-| `workflows/postcalibration/run_evaluate.py` | Step 3：汇总未校准参照与多阶段校准资产，输出 Val/Test 论文数据表 |
+| `workflows/postcalibration/common.py` | 量化 LUT 筛选、矩阵构建、`asset.pt` 导出回调、物理条件字段提取与阶段评估复用 |
+| `workflows/postcalibration/run_grid.py` | 主网格：105 量化配置 × 3 方法 × 3 seeds 全量后校准与阶段统计 |
+| `workflows/postcalibration/run_battery_budget.py` | 电池块数预算：105 网格 × `[1, 2, 3, 6, null]` 电池 × 2 方法 × 3 seeds |
+| `workflows/postcalibration/run_label_budget.py` | 标签比例预算：105 网格 × `[0.01, 0.02, 0.05, 0.10, 0.20, 1.0]` + `0% physics_only` × 3 seeds |
+| `workflows/postcalibration/run_wrong_physics.py` | 错误物理负对照：3 面板 × `[1, null]` 电池 × 5 物理条件 × 3 seeds |
+| `workflows/postcalibration/run_evaluate.py` | 汇总未校准参照与多阶段校准资产，输出 Val/Test 汇总与对比表 |
 | `configs/postcalibrate.yaml` | 单次后校准公共主配置（继承 `/train`） |
 | `configs/data/soh_postcalibration.yaml` | `SOHCalibrationDataModule` 参数配置 |
 | `configs/task/soh_postcalibration.yaml` | `SOHPostCalibrationTask` 参数与优化器调度配置 |
 | `configs/postcalibration/single_{pruned,lut}.yaml` | 可通过 `dltrain` 启动的单次剪枝/量化后校准配方 |
-| `configs/matrix/soh_postcalibration_{grid,budget}.yaml` | 持久化 Step 1 / Step 2 的矩阵参数网格配置 |
-| `configs/workflow/soh_postcalibration_{grid,budget,eval}.yaml` | 三个独立后校准阶段脚本的默认入口配置 |
+| `configs/matrix/soh_postcalibration_{grid,battery_budget,label_budget,wrong_physics}.yaml` | 四类后校准矩阵参数网格配置 |
+| `configs/workflow/soh_postcalibration_{grid,battery_budget,label_budget,wrong_physics,eval}.yaml` | 五个后校准阶段入口配置 |
 
 ```text
 明确源资产 + 固定 Train/Val
@@ -208,6 +212,6 @@ runs/workflows/postcalibration/<workflow.name>/<id>/
 
 - **已验证**：
   - 压缩测试套件 `test_compression.py`、`test_compression_workflow.py`、`test_matrix_runner.py` 与后校准三步端到端测试 `test_postcalibration.py` 全部通过。
-  - 端到端覆盖：105 配置矩阵（`matrix/soh_postcalibration_grid`：9 组合）与数据预算矩阵（`matrix/soh_postcalibration_budget`：63 组合去重）配置组合；在合成数据集上完成 `run_grid.py`（自动过滤 Float LUT、断点续跑、`val` 统计）、`run_budget.py`（代表性配置筛选、电池数/标签比例切片）、`export_calibrated_asset`（DDMM 冻结核验）与 `run_evaluate.py`（合并 Float LUT + 未校准 + Step 1 + Step 2 在 `val`/`test` 产出完整 CSV/YAML）。
+  - 端到端覆盖：`matrix/soh_postcalibration_grid`（9 组合）、`battery_budget`（30 组合）、`label_budget`（39 组合）与 `wrong_physics`（30 组合）配置展开；在合成数据集上完成 `run_grid.py`（自动过滤 Float LUT 与非 LUT 资产、断点续跑、`val` 统计）、`run_battery_budget.py`、`run_label_budget.py`、`run_wrong_physics.py`（`physics_condition` 无碰撞分组与 `physics_advantage.csv`）、`export_calibrated_asset`（DDMM 冻结核验）与 `run_evaluate.py`（在 `val`/`test` 产出完整汇总表）。
 - **已知限制**：
   - 真实 HUST 正式预算下的完整训练、多 seed 精度恢复、硬件部署及统计显著性均未在本轮验证。

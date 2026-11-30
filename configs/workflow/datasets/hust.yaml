@@ -1,0 +1,20 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+workflow:
+  name: hust_full_pipeline
+
+dataset: HUST
+dataset_root: data/processed/hust_battery_v001
+
+stages:
+  - baseline
+  - compression
+  - postcalibration_grid
+  - postcalibration_battery_budget
+  - postcalibration_label_budget
+  - postcalibration_wrong_physics
+  - postcalibration_eval
+  - deployment

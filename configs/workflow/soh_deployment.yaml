@@ -3,14 +3,20 @@ workflow:
   name: soh_deployment
   output_dir: runs/workflows/deployment
 
+dataset: HUST
+
 # 资产来源：可传入 calibrated_models.yaml 或 compressed_models.yaml
 compression_index: null
 calibrated_index: null
 source_checkpoint: null        # 可选：纳入原始稠密 PIKAN 基线
-include_float_lut: false       # 是否纳入 35 个 Float LUT 对照
-include_compact: false         # 是否纳入 5 个仅剪枝 CompactKAN 对照
+include_dense: false           # 是否纳入 source_checkpoint 对应的稠密 PIKAN
+include_prune_only: true       # 是否纳入 5 个仅剪枝 CompactKAN 对照
+include_quant_only: true       # 是否纳入 3 个仅量化 Quantized CompactKAN 对照
+include_lut_only: true         # 是否纳入 M=100% 的 7 个仅 LUT 化 Float LUT 对照
+include_float_lut: false       # 是否纳入全部 35 个 Float LUT 对照（含剪枝×Float LUT）
+include_mrb_quant_lut: true    # 是否纳入 105 个 M×R×B 量化 LUT 配置
 
-# 默认开启小规模冒烟筛选（避免意外耗尽 Wokwi 免费月度配额）；全量 105 配置时设为 null
+# 默认开启小规模冒烟筛选（避免意外耗尽 Wokwi 免费月度配额）；全量评估时设为 null
 smoke_tags:
   - M12.5_R2_B4
   - M25_R16_B8

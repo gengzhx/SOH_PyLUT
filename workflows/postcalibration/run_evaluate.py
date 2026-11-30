@@ -1,23 +1,21 @@
-"""Step 3：汇总未校准参照与各后校准阶段资产，在指定 split 上统一评估与整理论文数据。"""
+"""汇总未校准参照与各后校准阶段资产，在指定 split 上统一评估与输出汇总表格。"""
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
 import sys
 from typing import Any
 
-import yaml
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-if str(Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from common import load_compression_items, prepare_workflow_dir
 from soh_pylut.evaluation.postcalibration import evaluate_postcalibration_assets
 from soh_pylut.runtime.context import RepositoryContext, require_repository_root
 from soh_pylut.runtime.paths import resolve_path
-from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import read_yaml
+from workflows._common import prepare_workflow_dir, run_workflow_cli
+from workflows.postcalibration.common import load_compression_items
 
 
 def run_evaluate_workflow(
@@ -54,6 +52,7 @@ def run_evaluate_workflow(
     )
     return {
         "status": "success",
+        "dataset": resolved_cfg.get("dataset"),
         "output_dir": str(output),
         "baseline_count": len(baseline_models),
         "calibrated_count": len(calibrated_models),
@@ -62,23 +61,11 @@ def run_evaluate_workflow(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config-name", default="workflow/soh_postcalibration_eval")
-    parser.add_argument("--resume", type=Path)
-    parser.add_argument("overrides", nargs="*")
-    args = parser.parse_args()
-
-    repository = require_repository_root()
-    cfg: dict[str, Any] = {}
-    if args.resume is None:
-        cfg = to_plain_dict(compose_config(
-            repository.root / "configs",
-            config_name=args.config_name,
-            overrides=args.overrides,
-        ))
-
-    result = run_evaluate_workflow(cfg, context=repository, resume_dir=args.resume)
-    print(yaml.safe_dump(result, sort_keys=False), end="")
+    run_workflow_cli(
+        run_evaluate_workflow,
+        default_config_name="workflow/soh_postcalibration_eval",
+        description=__doc__ or "",
+    )
 
 
 if __name__ == "__main__":

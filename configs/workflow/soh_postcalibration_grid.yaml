@@ -3,8 +3,13 @@ workflow:
   name: soh_postcalibration_grid
   output_dir: runs/workflows/postcalibration
 
+dataset: HUST
 compression_index: ???   # 上游 compressed_models.yaml 路径
 dataset_root: data/processed/hust_battery_v001
+
+selection:
+  tags: null
+include_float_lut: true
 
 matrix:
   config_name: matrix/soh_postcalibration_grid

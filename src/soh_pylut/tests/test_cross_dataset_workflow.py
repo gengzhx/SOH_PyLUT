@@ -1,15 +1,21 @@
-"""多数据集后校准鲁棒性验证 Workflow 端到端测试及新增动力学指标单元测试。"""
+"""多数据集通用流水线编排与跨数据集汇总端到端测试及动力学指标单元测试。"""
 
 from __future__ import annotations
 
-import importlib.util
+import json
 from pathlib import Path
 import shutil
+import sys
+
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+import yaml
 
 from soh_pylut.evaluation.trajectory import (
     compute_battery_dynamics_metrics,
@@ -17,17 +23,9 @@ from soh_pylut.evaluation.trajectory import (
 )
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
-from soh_pylut.utils.io import write_yaml
-
-
-ROOT = Path(__file__).resolve().parents[3]
-
-
-def _load_module(name: str, rel_path: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from soh_pylut.utils.io import read_yaml, write_yaml
+from workflows.cross_dataset.run_dataset import run_dataset_pipeline
+from workflows.cross_dataset.summarize import run_cross_dataset_summary
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +37,6 @@ def single_thread():
 
 
 def test_dynamics_metrics_exact_values():
-    # Battery 0: 4 points, 1 upward step out of 3 transitions -> mono = 1/3, eol_bias = 0.72 - 0.70 = +0.02
     b0 = compute_battery_dynamics_metrics(
         np.array([0, 1, 2, 3]),
         np.array([1.0, 0.9, 0.8, 0.70]),
@@ -49,9 +46,8 @@ def test_dynamics_metrics_exact_values():
     assert b0["eol_bias"] == pytest.approx(0.02)
     assert b0["abs_eol_bias"] == pytest.approx(0.02)
 
-    # Battery 1: strictly decreasing -> mono = 0.0, eol_bias = 0.66 - 0.70 = -0.04
     b1 = compute_battery_dynamics_metrics(
-        np.array([2, 0, 1]),  # intentionally unsorted to verify cycle sorting
+        np.array([2, 0, 1]),
         np.array([0.70, 1.0, 0.85]),
         np.array([0.66, 0.99, 0.84]),
     )
@@ -68,24 +64,25 @@ def test_dynamics_metrics_exact_values():
     assert summary["mean_absolute_eol_bias"] == pytest.approx((0.02 + 0.04) / 2.0)
 
 
-def test_all_cross_dataset_workflow_configs_compose():
-    for ds in ("xjtu", "mit", "tju"):
-        for stage, extra in (
-            ("train", []),
-            ("compress", []),
-            ("postcalibrate", ["compression_index=runs/compressed_models.yaml"]),
-            ("budget", ["compression_index=runs/compressed_models.yaml"]),
-        ):
-            cfg = to_plain_dict(compose_config(
-                ROOT / "configs",
-                config_name=f"workflow/cross_dataset/{stage}_{ds}",
-                overrides=extra,
-            ))
-            assert "workflow" in cfg
-            assert cfg["dataset"] == ds.upper()
+def test_all_dataset_pipeline_configs_compose():
+    for ds in ("hust", "xjtu", "mit", "tju"):
+        cfg = to_plain_dict(compose_config(
+            ROOT / "configs",
+            config_name=f"workflow/datasets/{ds}",
+        ))
+        assert cfg["dataset"] == ds.upper()
+        assert "baseline" in cfg["stages"]
+        assert "compression" in cfg["stages"]
+        assert "postcalibration_grid" in cfg["stages"]
+        assert "postcalibration_label_budget" in cfg["stages"]
+        assert "postcalibration_eval" in cfg["stages"]
+        if ds == "hust":
+            assert "postcalibration_battery_budget" in cfg["stages"]
+            assert "postcalibration_wrong_physics" in cfg["stages"]
+            assert "deployment" in cfg["stages"]
 
     summary_cfg = to_plain_dict(compose_config(
-        ROOT / "configs", config_name="workflow/cross_dataset/summary",
+        ROOT / "configs", config_name="workflow/cross_dataset_summary",
     ))
     assert set(summary_cfg["datasets"].keys()) == {"HUST", "XJTU", "MIT", "TJU"}
 
@@ -119,112 +116,105 @@ def test_cross_dataset_pipeline_end_to_end(tmp_path):
     shutil.copytree(ROOT / "configs", tmp_path / "configs")
     (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     (tmp_path / "src").mkdir()
-    _build_synthetic_soh_dataset(tmp_path / "data/processed/xjtu_battery_v002", seed=101)
+    _build_synthetic_soh_dataset(tmp_path / "data/processed/xjtu_battery_v001", seed=101)
     repository = require_repository_root(tmp_path)
 
-    train_mod = _load_module("cd_train", "workflows/cross_dataset/01_train/train_dataset.py")
-    comp_mod = _load_module("cd_compress", "workflows/cross_dataset/02_compress/compress_dataset.py")
-    post_mod = _load_module("cd_postcal", "workflows/cross_dataset/03_postcalibrate/postcalibrate_dataset.py")
-    budget_mod = _load_module("cd_budget", "workflows/cross_dataset/04_budget/budget_dataset.py")
-    summary_mod = _load_module("cd_summary", "workflows/cross_dataset/04_budget/run_cross_dataset_summary.py")
+    # 缩小 HPO 搜索预算以快速完成全 6 模型 + HPO 闭环测试
+    training_overrides = [
+        "runtime=cpu",
+        "trainer.max_epochs=1",
+        "trainer.limit_train_batches=1",
+        "trainer.limit_val_batches=1",
+        "trainer.limit_test_batches=1",
+        "data.dataloader.train.batch_size=16",
+        "data.dataloader.val.batch_size=16",
+        "data.dataloader.test.batch_size=16",
+    ]
+    search_path = tmp_path / "configs/experiment/soh_loss_search.yaml"
+    search_cfg = read_yaml(search_path)
+    trial_overrides = [*training_overrides, "run.seed=42", "execution.post_fit_test=false"]
+    for job in search_cfg["experiment"]["jobs"]:
+        job["overrides"] = [
+            "hpo.n_trials=2",
+            "hpo.grid_values=[0.1,1.0]",
+            f"hpo.overrides={json.dumps(trial_overrides)}",
+        ]
+    search_path.write_text(
+        "# @package _global_\n" + yaml.safe_dump(search_cfg, sort_keys=False),
+        encoding="utf-8",
+    )
 
-    # Stage 2: Train XJTU PIKAN (CPU 1 epoch) + resume
-    train_cfg = to_plain_dict(compose_config(
+    pipeline_cfg = to_plain_dict(compose_config(
         tmp_path / "configs",
-        config_name="workflow/cross_dataset/train_xjtu",
-        overrides=[
-            'train.overrides=["runtime=cpu","trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16","data.dataloader.test.batch_size=16"]',
-        ],
+        config_name="workflow/datasets/xjtu",
     ))
-    train_res = train_mod.run_train_dataset(train_cfg, context=repository)
-    assert train_res["status"] == "success"
-    assert Path(train_res["best_checkpoint"]).is_file()
-    for split in ("val", "test"):
-        metrics = train_res["evaluation"][split]["metrics"]
-        assert metrics["monotonicity_violation_rate"] is not None
-        assert metrics["eol_bias_mean"] is not None
-        assert metrics["mean_absolute_eol_bias"] is not None
-    train_resumed = train_mod.run_train_dataset({}, context=repository, resume_dir=Path(train_res["output_dir"]))
-    assert train_resumed["best_checkpoint"] == train_res["best_checkpoint"]
+    pipeline_cfg["baseline"]["overrides"] = [
+        "train.seeds=[0]",
+        f"train.training_overrides={json.dumps(training_overrides)}",
+    ]
+    pipeline_cfg["compression"]["overrides"] = [
+        'compress.overrides=["matrix.grids=[{compression:{retention_percentage:[25.0],resolution:[2],quantization_bit:[null,4,8]}},{compression:{retention_percentage:[100.0],resolution:[null],quantization_bit:[8]}}]"]',
+        "evaluation.splits=[val,test]",
+        "evaluation.oracle_samples=4",
+    ]
+    pipeline_cfg["postcalibration_grid"]["overrides"] = [
+        'matrix.overrides=["matrix.fixed_overrides=[\\"trainer.max_epochs=1\\",\\"data.dataloader.train.batch_size=16\\",\\"data.dataloader.val.batch_size=16\\"]","matrix.grids=[{task:{method:[data_only,data_physics]},data:{label_fraction:[1.0],train_battery_count:[null]},run:{seed:[0]}},{task:{method:[physics_only]},data:{label_fraction:[0.0],train_battery_count:[null]},run:{seed:[0]}}]"]',
+        "evaluation.splits=[val,test]",
+        "evaluation.oracle_samples=4",
+    ]
+    pipeline_cfg["postcalibration_label_budget"]["overrides"] = [
+        "selection.tags=[M25_R2_B8]",
+        'matrix.overrides=["matrix.fixed_overrides=[\\"trainer.max_epochs=1\\",\\"data.dataloader.train.batch_size=16\\",\\"data.dataloader.val.batch_size=16\\"]","matrix.grids=[{task:{method:[data_only,data_physics]},data:{label_fraction:[0.05,1.0],train_battery_count:[null]},run:{seed:[0]}},{task:{method:[physics_only]},data:{label_fraction:[0.0],train_battery_count:[null]},run:{seed:[0]}}]"]',
+        "evaluation.splits=[val,test]",
+        "evaluation.oracle_samples=4",
+    ]
+    pipeline_cfg["postcalibration_eval"]["overrides"] = [
+        "evaluation.oracle_samples=4",
+    ]
 
-    # Stage 3: Compress XJTU + evaluate before/after compression
-    comp_cfg = to_plain_dict(compose_config(
-        tmp_path / "configs",
-        config_name="workflow/cross_dataset/compress_xjtu",
-        overrides=[
-            f"compress.trained_model_index={Path(train_res['trained_model_index']).relative_to(tmp_path)}",
-            'compress.overrides=["matrix.grids.compression.retention_percentage=[25.0]","matrix.grids.compression.resolution=[2]","matrix.grids.compression.quantization_bit=[null,4,8]"]',
-            "evaluation.oracle_samples=4",
-        ],
-    ))
-    comp_res = comp_mod.run_compress_dataset(comp_cfg, context=repository)
-    assert comp_res["status"] == "success"
-    assert comp_res["compressed_count"] == 3
-    test_comp_df = pd.read_csv(comp_res["evaluation"]["test"]["summary_csv"])
+    result = run_dataset_pipeline(pipeline_cfg, context=repository)
+    assert result["status"] == "success"
+    assert result["dataset"] == "XJTU"
+    stages = result["stages"]
+    assert stages["baseline"]["status"] == "success"
+    assert Path(stages["baseline"]["pikan_seed0_checkpoint"]).is_file()
+    # 确认 HPO 和训练均真实消费了 xjtu_battery_v001
+    hpo_res = read_yaml(stages["baseline"]["search_result"])
+    assert "xjtu_battery_v001" in hpo_res["jobs"][0]["result"]["best_train_config"]["data"]["dataset_root"]
+
+    assert stages["compression"]["compressed_count"] == 4
+    test_comp_df = pd.read_csv(stages["compression"]["evaluation"]["test"]["summary_csv"])
     assert "dense_pikan" in set(test_comp_df["tag"])
-    assert len(test_comp_df) == 4  # dense + Bfloat + B4 + B8
-    assert test_comp_df["eol_bias_mean"].notna().all()
-    assert test_comp_df["mean_absolute_eol_bias"].notna().all()
-    assert Path(comp_res["evaluation"]["test"]["degradation_csv"]).is_file()
+    assert "quant_B8" in set(test_comp_df["tag"])
 
-    # Stage 4: Post-calibrate XJTU + physics advantage table
-    post_cfg = to_plain_dict(compose_config(
-        tmp_path / "configs",
-        config_name="workflow/cross_dataset/postcalibrate_xjtu",
-        overrides=[
-            f"compression_index={Path(comp_res['compression_index']).relative_to(tmp_path)}",
-            "evaluation.oracle_samples=4",
-        ],
-    ))
-    post_cfg["matrix"]["overrides"] = [
-        'matrix.fixed_overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16"]',
-        'matrix.grids=[{task:{method:[data_only,data_physics]},data:{label_fraction:[1.0],train_battery_count:[null]},run:{seed:[0]}},{task:{method:[physics_only]},data:{label_fraction:[0.0],train_battery_count:[null]},run:{seed:[0]}}]',
-    ]
-    post_res = post_mod.run_postcalibrate_dataset(post_cfg, context=repository)
-    assert post_res["status"] == "success"
-    assert post_res["calibrated_count"] == 2 * 3 * 1
-    test_post = post_res["evaluation"]["test"]
-    adv_df = pd.read_csv(test_post["physics_advantage_csv"])
-    assert set(adv_df["method"]) == {"data_physics", "physics_only"}
-    assert "rmse_delta" in adv_df.columns
-    assert "monotonicity_violation_rate_delta" in adv_df.columns
-    assert "eol_bias_mean_delta" in adv_df.columns
-    assert "mean_absolute_eol_bias_delta" in adv_df.columns
+    # 2 个量化 LUT (B4/B8) × 3 methods × 1 seed = 6
+    assert stages["postcalibration_grid"]["calibrated_count"] == 6
+    # M25_R2_B8 × (2 methods × 2 fractions + 1 physics_only) = 5
+    assert stages["postcalibration_label_budget"]["calibrated_count"] == 5
+    assert stages["postcalibration_eval"]["calibrated_count"] == 11
 
-    # Stage 5a: Budget slice on XJTU
-    budget_cfg = to_plain_dict(compose_config(
-        tmp_path / "configs",
-        config_name="workflow/cross_dataset/budget_xjtu",
-        overrides=[
-            f"compression_index={Path(comp_res['compression_index']).relative_to(tmp_path)}",
-            "selection.tags=[M25_R2_B8]",
-            "evaluation.oracle_samples=4",
-        ],
-    ))
-    budget_cfg["matrix"]["overrides"] = [
-        'matrix.fixed_overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16"]',
-        'matrix.grids=[{task:{method:[data_only,data_physics]},data:{label_fraction:[0.5,1.0],train_battery_count:[1,null]},run:{seed:[0]}},{task:{method:[physics_only]},data:{label_fraction:[0.0],train_battery_count:[1,null]},run:{seed:[0]}}]',
-    ]
-    budget_res = budget_mod.run_budget_dataset(budget_cfg, context=repository)
-    assert budget_res["status"] == "success"
-    assert budget_res["calibrated_count"] == 10  # 2 methods × 2 frac × 2 bat + physics_only × 2 bat
+    # 测试流水线断点续跑
+    resumed = run_dataset_pipeline({}, context=repository, resume_dir=Path(result["output_dir"]))
+    assert resumed["status"] == "success"
+    assert resumed["stages"]["baseline"]["output_dir"] == stages["baseline"]["output_dir"]
 
-    # Stage 5b: Cross-dataset summary
+    # 测试跨数据集汇总直接从 dataset_run_dir 自动发现全部阶段结果
     sum_cfg = to_plain_dict(compose_config(
         tmp_path / "configs",
-        config_name="workflow/cross_dataset/summary",
+        config_name="workflow/cross_dataset_summary",
         overrides=[
-            f"datasets.XJTU.postcalibrate_dir={Path(post_res['output_dir']).relative_to(tmp_path)}",
-            f"datasets.XJTU.budget_dir={Path(budget_res['output_dir']).relative_to(tmp_path)}",
+            f"datasets.XJTU.dataset_run_dir={Path(result['output_dir']).relative_to(tmp_path)}",
         ],
     ))
-    sum_res = summary_mod.run_cross_dataset_summary(sum_cfg, context=repository)
+    sum_res = run_cross_dataset_summary(sum_cfg, context=repository)
     assert sum_res["status"] == "success"
     assert sum_res["datasets"] == ["XJTU"]
     for key in (
+        "cross_dataset_baseline_csv",
+        "cross_dataset_compression_csv",
         "cross_dataset_recovery_csv",
         "cross_dataset_physics_advantage_csv",
-        "cross_dataset_budget_advantage_csv",
-        "cross_dataset_budget_physics_advantage_csv",
+        "cross_dataset_label_budget_csv",
+        "cross_dataset_label_budget_physics_advantage_csv",
     ):
         assert Path(sum_res[key]).is_file()
