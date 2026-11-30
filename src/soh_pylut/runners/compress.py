@@ -14,7 +14,7 @@ from soh_pylut.compression.artifacts import save_model_asset
 from soh_pylut.compression.domains import trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut
 from soh_pylut.compression.pruning import build_pruned_mask, edge_importance, rank_edges
-from soh_pylut.compression.quantization import quantize_lut
+from soh_pylut.compression.quantization import quantize_compact_kan, quantize_lut
 from soh_pylut.data_build.storage import read_soh_split
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.loading import initialize_model
@@ -57,9 +57,7 @@ def run_compress(
     retention = settings.get("retention_percentage")
     resolution = settings.get("resolution")
     bitwidth = settings.get("quantization_bit")
-    if bitwidth is not None and resolution is None:
-        raise ValueError("compression.resolution is required when compression.quantization_bit is set")
-    
+
     source_cfg, checkpoint = _source_configuration(cfg, repository) #获得原始模型的cfg
     dataset = repository.root / source_cfg["data"]["dataset_root"]
 
@@ -78,7 +76,7 @@ def run_compress(
 
         solution = source.solution_u
         train = None
-        if retention is not None or resolution is not None:
+        if (retention is not None and float(retention) < 100.0) or resolution is not None:
             train = {
                 key: torch.from_numpy(value[:cfg["limits"]["train_pairs"]])
                 for key, value in read_soh_split(
@@ -96,7 +94,6 @@ def run_compress(
             solution = CompactKAN.from_dense(solution, edges)
 
         # 2. LUT 化（resolution 非空时执行）
-             # 2. LUT 化（resolution 非空时执行）
         if resolution is not None:
             if not isinstance(solution, CompactKAN):
                 widths = [solution.layers[0].in_features] + [
@@ -107,10 +104,18 @@ def run_compress(
                 solution, train["x1"], settings["chunk_size"], **settings["domain"],
             )
             solution = build_float_lut(solution, domains, int(resolution))
-            
-        # 3. 量化（quantization_bit 非空时执行）
+
+        # 3. 量化（quantization_bit 非空时执行；支持 LUT 量化与仅/剪枝后 KAN 权重量化）
         if bitwidth is not None:
-            solution = quantize_lut(solution, int(bitwidth))
+            if isinstance(solution, LUTKAN):
+                solution = quantize_lut(solution, int(bitwidth))
+            else:
+                if not isinstance(solution, CompactKAN):
+                    widths = [solution.layers[0].in_features] + [
+                        layer.out_features for layer in solution.layers
+                    ]
+                    solution = CompactKAN.from_dense(solution, all_active_edges(widths))
+                solution = quantize_compact_kan(solution, int(bitwidth))
 
         # 4. 只保存最终单文件模型资产
         source.solution_u = solution

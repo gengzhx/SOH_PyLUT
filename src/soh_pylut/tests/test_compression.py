@@ -18,7 +18,11 @@ from soh_pylut.compression.lut_builder import build_float_lut, sample_active_edg
 from soh_pylut.compression.pruning import (
     build_nested_masks, build_pruned_mask, edge_importance, endpoint_trajectories, rank_edges,
 )
-from soh_pylut.compression.quantization import project_codes_, quantize_lut
+from soh_pylut.compression.quantization import (
+    project_codes_,
+    quantize_compact_kan,
+    quantize_lut,
+)
 from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.layers.active_edges import all_active_edges, validate_active_edges
 from soh_pylut.modeling.layers.bspline_kan import BSplineKAN
@@ -388,3 +392,63 @@ def test_asset_is_self_contained_stores_real_codes_and_rejects_overwrite(tmp_pat
             value.dtype == expected_dtype
             for key, value in state.items() if key.endswith("q_latent")
         )
+
+
+@pytest.mark.parametrize("bits", [4, 8, 16])
+def test_quantize_compact_kan_forward_ste_cost_and_asset_roundtrip(tmp_path, bits):
+    cfg = _cfg()
+    torch.manual_seed(123)
+    model = build_model(cfg["model"])
+    float_compact = CompactKAN.from_dense(model.solution_u, all_active_edges(WIDTHS))
+    quantized = quantize_compact_kan(float_compact, bits)
+
+    assert quantized.bitwidth == bits
+    assert len(quantized.active_edges) == len(float_compact.active_edges)
+    expected_dtype = torch.int16 if bits == 16 else torch.int8
+    q_min, q_max = quantized_bounds(bits)
+    for layer in quantized.layers:
+        codes = layer.hard_codes()
+        assert codes.dtype == expected_dtype
+        assert int(codes.min()) >= q_min and int(codes.max()) <= q_max
+
+    x = torch.rand(4, 17)
+    y_float = float_compact(x)
+    y_quant = quantized(x)
+    assert torch.isfinite(y_quant).all()
+    if bits == 16:
+        torch.testing.assert_close(y_quant, y_float, atol=1e-3, rtol=1e-3)
+
+    # STE 与二阶输入导数（物理后校准必需）均可正常反传
+    quantized.zero_grad()
+    phys = physics_outputs(quantized, model.dynamical_F, x, create_graph=True)
+    phys["f"].square().mean().backward()
+    assert any(
+        layer.q_latent.grad is not None and layer.q_latent.grad.abs().sum().item() > 0.0
+        for layer in quantized.layers
+    )
+
+    # project_codes_ 复用生效
+    with torch.no_grad():
+        quantized.layers[0].q_latent[0, 0] = float(q_max + 5)
+    proj = project_codes_(quantized)
+    assert proj["projection_count"] >= 1
+    assert float(quantized.layers[0].q_latent.max()) <= q_max
+
+    # 成本统计与真实 int8/int16 资产落盘重建
+    float_cost = representation_cost(float_compact)
+    quant_cost = representation_cost(quantized)
+    assert quant_cost["representation"] == "quantized_compact"
+    assert quant_cost["logical_bits"] == bits
+    assert quant_cost["deployment_tensor_bytes"] < float_cost["deployment_tensor_bytes"]
+
+    model.solution_u = quantized
+    saved = save_model_asset(tmp_path / f"quant_b{bits}.pt", model, cfg["model"])
+    payload = torch.load(saved, map_location="cpu", weights_only=False)
+    assert all(
+        value.dtype == expected_dtype
+        for key, value in payload["state_dict"].items() if key.endswith("q_latent")
+    )
+    restored = load_model_asset(saved)
+    assert isinstance(restored.solution_u, CompactKAN)
+    assert restored.solution_u.bitwidth == bits
+    torch.testing.assert_close(restored({"x1": x})["y"], model({"x1": x})["y"], atol=0, rtol=0)

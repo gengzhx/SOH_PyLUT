@@ -9,6 +9,7 @@ from torch import nn
 from torch.optim import Optimizer
 
 from soh_pylut.compression.quantization import project_codes_
+from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.tasks.losses import physics_outputs
 
@@ -141,7 +142,7 @@ class SOHPostCalibrationTask(LightningModule):
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
         super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure=optimizer_closure)
-        if isinstance(self.model.solution_u, LUTKAN) and self.model.solution_u.bitwidth is not None:
+        if isinstance(self.model.solution_u, (LUTKAN, CompactKAN)) and self.model.solution_u.bitwidth is not None:
             projection = project_codes_(self.model.solution_u)
             self.log(
                 "train/projection_count", float(projection["projection_count"]),

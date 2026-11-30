@@ -24,6 +24,7 @@ def _solution_meta(solution: nn.Module, model_cfg: Mapping[str, Any]) -> dict[st
             "grid_size": solution.grid_size,
             "spline_order": solution.spline_order,
             "grid_range": list(solution.grid_range),
+            "bitwidth": solution.bitwidth,
         }
     if isinstance(solution, LUTKAN):
         return {
@@ -47,6 +48,7 @@ def _build_solution(meta: Mapping[str, Any]) -> nn.Module:
             grid_size=meta["grid_size"],
             spline_order=meta["spline_order"],
             grid_range=meta["grid_range"],
+            bitwidth=meta.get("bitwidth"),
         )
     if kind == "lut":
         return LUTKAN(
@@ -75,7 +77,7 @@ def save_model_asset(
 
     state = {name: value.detach().cpu() for name, value in model.state_dict().items()}
     solution = model.solution_u
-    if isinstance(solution, LUTKAN) and solution.bitwidth is not None:
+    if isinstance(solution, (LUTKAN, CompactKAN)) and solution.bitwidth is not None:
         for index, layer in enumerate(solution.layers):
             state[f"solution_u.layers.{index}.q_latent"] = layer.hard_codes().detach().cpu()
 

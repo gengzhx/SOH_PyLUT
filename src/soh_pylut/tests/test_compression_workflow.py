@@ -11,9 +11,11 @@ import torch
 import yaml
 
 from soh_pylut.compression.artifacts import load_model_asset
+from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.runners.components import build_model
 from soh_pylut.runners.compress import run_compress
+from soh_pylut.runners.train import run_train
 from soh_pylut.runtime.context import require_repository_root
 from soh_pylut.utils.config import compose_config, to_plain_dict
 from soh_pylut.utils.io import file_hashe, read_yaml, write_yaml
@@ -168,3 +170,64 @@ def test_compression_grid_workflow_runs_and_writes_summary(repository, monkeypat
     resumed = MODULE.run_compression_workflow({}, context=context, resume_dir=Path(result["output_dir"]))
     assert resumed["status"] == "success"
     assert resumed["model_count"] == 2
+
+
+def test_quantization_only_and_pruned_quantization_without_lut(repository, monkeypatch):
+    context, checkpoint, source = repository
+
+    # 1. 仅量化（M=null, R=null, B=8）：无需读取 train.npz，保留全部边并量化为 CompactKAN
+    cfg_only = _config(repository)
+    cfg_only["compression"]["retention_percentage"] = None
+    cfg_only["compression"]["resolution"] = None
+    cfg_only["compression"]["quantization_bit"] = 8
+
+    loaded_paths = []
+    original_load = np.load
+
+    def tracked_load(path, *args, **kwargs):
+        loaded_paths.append(str(path))
+        return original_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(np, "load", tracked_load)
+    res_only = run_compress(cfg_only, context=context)
+    assert res_only["status"] == "success"
+    assert loaded_paths == []
+    quant_only = load_model_asset(res_only["asset"])
+    assert isinstance(quant_only.solution_u, CompactKAN)
+    assert quant_only.solution_u.bitwidth == 8
+    total_dense_edges = sum(
+        layer.in_features * layer.out_features for layer in source.solution_u.layers
+    )
+    assert len(quant_only.solution_u.active_edges) == total_dense_edges
+    assert _state_hash(quant_only.dynamical_F) == _state_hash(source.dynamical_F)
+
+    # 2. 剪枝 + 量化（M=25, R=null, B=4）
+    cfg_pruned = _config(repository)
+    cfg_pruned["compression"]["retention_percentage"] = 25.0
+    cfg_pruned["compression"]["resolution"] = None
+    cfg_pruned["compression"]["quantization_bit"] = 4
+    res_pruned = run_compress(cfg_pruned, context=context)
+    assert res_pruned["status"] == "success"
+    pruned_quant = load_model_asset(res_pruned["asset"])
+    assert isinstance(pruned_quant.solution_u, CompactKAN)
+    assert pruned_quant.solution_u.bitwidth == 4
+    assert len(pruned_quant.solution_u.active_edges) < total_dense_edges
+
+    # 3. 仅量化资产可直接接入后校准（含 project_codes_ 投影）
+    monkeypatch.undo()
+    postcal_cfg = to_plain_dict(compose_config(
+        context.root / "configs",
+        config_name="postcalibration/single_lut",
+        overrides=[
+            f"model.asset_path={res_only['asset']}",
+            f"data.dataset_root={context.root / 'data/processed/hust_battery_v001'}",
+            "data.train_battery_count=null",
+            "data.label_fraction=1.0",
+            "task.method=data_physics",
+            "trainer.max_epochs=1",
+            "data.dataloader.train.batch_size=8",
+            "data.dataloader.val.batch_size=8",
+        ],
+    ))
+    train_res = run_train(postcal_cfg, context=context)
+    assert train_res["status"] == "success"

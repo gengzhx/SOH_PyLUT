@@ -60,7 +60,7 @@
 | `source.checkpoint` | 显式指向训练 checkpoint，不是续训入口 |
 | `compression.retention_percentage`（M） | 非空且小于 100 时按保留率将稠密解网络剪成 `CompactKAN`；`null` 或 100 不剪枝 |
 | `compression.resolution`（R） | 非空时采样 Float LUT；`null` 跳过 |
-| `compression.quantization_bit`（B） | 非空时把 Float LUT 量化为 B4/B8/B16；要求 R 非空，`null` 不量化 |
+| `compression.quantization_bit`（B） | 非空时量化为 B4/B8/B16；R 非空时量化 LUT，R 为 `null` 时对 `CompactKAN` 权重做仅量化/剪枝后量化；`null` 不量化 |
 | `compression.device`、`chunk_size`、`domain` | 转换设备、统计分块大小及域留白参数 |
 | `limits.train_pairs` | 限制重要性和域统计使用的 Train pair 前缀；`null` 为完整 split |
 

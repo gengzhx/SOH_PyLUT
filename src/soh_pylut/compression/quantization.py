@@ -3,13 +3,34 @@
 import torch
 from torch import nn
 
+from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.layers.quantization import quantized_bounds, round_half_away_from_zero
 from soh_pylut.modeling.lut_pikan import LUTKAN
 
 
+def _quantize_by_destination(
+    values: torch.Tensor,
+    destinations: torch.Tensor,
+    out_features: int,
+    bitwidth: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """按目标节点共享对称 scale 量化二维张量 [A, K]。"""
+    q_min, q_max = quantized_bounds(bitwidth)
+    maximum = torch.zeros(out_features)
+    for dst in range(out_features):
+        selected = values[destinations == dst]
+        if selected.numel():
+            maximum[dst] = selected.abs().max()
+    scale = torch.where(
+        maximum > 0, maximum / q_max, torch.full_like(maximum, 1.0 / q_max),
+    )
+    codes = round_half_away_from_zero(values / scale[destinations, None]).clamp(q_min, q_max)
+    return codes, scale
+
+
 def quantize_lut(source: LUTKAN, bitwidth: int) -> LUTKAN:
     """从 Float 表一次生成 B4/B8/B16；不运行优化、不重新采集域。"""
-    q_min, q_max = quantized_bounds(bitwidth)
+    quantized_bounds(bitwidth)
     result = LUTKAN(
         source.widths, source.active_edges,
         [layer.lower.detach().cpu().tolist() for layer in source.layers],
@@ -18,19 +39,38 @@ def quantize_lut(source: LUTKAN, bitwidth: int) -> LUTKAN:
     )
     with torch.no_grad():
         for floating, quantized in zip(source.layers, result.layers):
-            table = floating.table.detach().cpu()
-            destinations = floating.graph.active_dst.cpu().long()
-            maximum = torch.zeros(floating.graph.out_features)
-            for dst in range(floating.graph.out_features):
-                selected = table[destinations == dst]
-                if selected.numel():
-                    maximum[dst] = selected.abs().max()
-            scale = torch.where(
-                maximum > 0, maximum / q_max, torch.full_like(maximum, 1.0 / q_max),
+            codes, scale = _quantize_by_destination(
+                floating.table.detach().cpu(),
+                floating.graph.active_dst.cpu().long(),
+                floating.graph.out_features,
+                bitwidth,
             )
-            codes = round_half_away_from_zero(table / scale[destinations, None])
-            quantized.q_latent.copy_(codes.clamp(q_min, q_max))
+            quantized.q_latent.copy_(codes)
             quantized.scale.copy_(scale)
+    return result
+
+
+def quantize_compact_kan(source: CompactKAN, bitwidth: int) -> CompactKAN:
+    """将浮点 CompactKAN 的 base 与折叠后的 spline 权重按目标节点量化为 B4/B8/B16。"""
+    quantized_bounds(bitwidth)
+    result = CompactKAN(
+        source.widths, source.active_edges,
+        source.grid_size, source.spline_order, source.grid_range,
+        bitwidth=bitwidth,
+    )
+    with torch.no_grad():
+        for floating, quantized in zip(source.layers, result.layers):
+            base = floating.base_weight.detach().cpu()[:, None]
+            spline = floating.spline_weight.detach().cpu() * floating.spline_scaler.detach().cpu()[:, None]
+            codes, scale = _quantize_by_destination(
+                torch.cat((base, spline), dim=-1),
+                floating.graph.active_dst.cpu().long(),
+                floating.graph.out_features,
+                bitwidth,
+            )
+            quantized.q_latent.copy_(codes)
+            quantized.scale.copy_(scale)
+            quantized.grid.copy_(floating.grid.detach().cpu())
     return result
 
 
