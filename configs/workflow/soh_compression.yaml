@@ -11,6 +11,11 @@ compress:
   trained_model_index: null
   device: cpu
   overrides: []
+  prune_finetune:
+    enabled: false
+    config_name: postcalibration/single_pruned
+    seed: 0
+    overrides: []
 
 evaluation:
   enabled: true

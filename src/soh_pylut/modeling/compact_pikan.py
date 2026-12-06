@@ -55,7 +55,7 @@ class CompactKANLayer(nn.Module):
 
     def edge_values(self, value: Tensor) -> Tensor:
         """由 [N,I] 输入计算 [N,A] 活动边值，不生成稠密边张量。"""
-        src = self.graph.active_src.long()
+        src = self.graph._src_long
         basis = bspline_basis(value, self.grid, self.spline_order)[:, src, :]
         if self.bitwidth is None:
             base_weight = self.base_weight.to(value)
@@ -66,7 +66,7 @@ class CompactKANLayer(nn.Module):
                 self.q_latent,
                 round_half_away_from_zero(self.q_latent).clamp(q_min, q_max),
             )
-            dst = self.graph.active_dst.long()
+            dst = self.graph._dst_long
             weights = (codes * self.scale[dst, None]).to(value)
             base_weight = weights[:, 0]
             spline_weights = weights[:, 1:]

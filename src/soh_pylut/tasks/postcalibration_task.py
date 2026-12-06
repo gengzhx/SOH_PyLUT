@@ -16,14 +16,15 @@ from soh_pylut.tasks.losses import physics_outputs
 
 def calibration_data_loss(solution, batch):
     """双端点监督 MSE、单调损失与分端点误差统计。"""
-    pred1 = solution(batch["x1"])
-    pred2 = solution(batch["x2"])
+    count = len(batch["y1"])
+    predictions = solution(torch.cat((batch["x1"], batch["x2"]), dim=0))
+    pred1, pred2 = predictions[:count], predictions[count:]
     err1 = (pred1 - batch["y1"]).square()
     err2 = (pred2 - batch["y2"]).square()
     loss = 0.5 * (err1.mean() + err2.mean())
     monotonic = torch.relu((pred2 - pred1) * (batch["y1"] - batch["y2"])).sum()
     statistics = [
-        (err1.sum(), len(batch["y1"])),
+        (err1.sum(), count),
         (err2.sum(), len(batch["y2"])),
     ]
     return loss, monotonic, statistics

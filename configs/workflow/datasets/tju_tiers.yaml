@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - tiers_base
+  - _self_
+
+workflow:
+  name: tju_tiers_pipeline
+
+dataset: TJU
+dataset_root: data/processed/tju_battery_v001

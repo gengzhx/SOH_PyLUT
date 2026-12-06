@@ -16,8 +16,8 @@ shuffle_physics: false
 seed: ${run.seed}
 
 dataloader:
-  num_workers: ${runtime.dataloader.num_workers}
-  pin_memory: ${runtime.dataloader.pin_memory}
+  num_workers: 0
+  pin_memory: false
   train:
     batch_size: 512
   val:

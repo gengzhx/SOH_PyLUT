@@ -58,15 +58,20 @@ def run_matrix(
         jobs = specs["jobs"]
         param_records = specs["param_records"]
         on_error = specs.get("on_error", "raise")
+        spec_workers = int(specs.get("max_workers", 1))
+        cfg_workers = int(settings.get("max_workers", 1))
+        max_workers = cfg_workers if cfg_workers != 1 else spec_workers
         name = specs.get("name", name)
     else:
         jobs, param_records = expand_matrix_jobs(settings)
         on_error = settings.get("on_error", "raise")
+        max_workers = int(settings.get("max_workers", 1))
         output_dir.mkdir(parents=True, exist_ok=resume_dir is not None)
         write_yaml(output_dir / "matrix_config.yaml", deepcopy(dict(settings)))
         write_yaml(specs_file, {
             "name": name,
             "on_error": on_error,
+            "max_workers": max_workers,
             "jobs": jobs,
             "param_records": param_records,
         })
@@ -76,6 +81,7 @@ def run_matrix(
             "name": name,
             "output_dir": str(output_dir),
             "on_error": on_error,
+            "max_workers": max_workers,
             "jobs": jobs,
         }
     }

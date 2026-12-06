@@ -52,7 +52,13 @@ class LUTLayer(nn.Module):
         if not bool(torch.isfinite(value).all()):
             raise ValueError("LUT input contains a nonfinite value")
         left, fraction, distance = lookup_coordinates(
-            value, self.graph, self.lower, self.upper, self.resolution,
+            value,
+            self.graph,
+            self.lower,
+            self.upper,
+            self.resolution,
+            compute_distance=return_telemetry,
+            edge_input=self.graph.gather_from_source(value),
         )
         overflow_count = saturation_count = 0
         if self.bitwidth is None:
@@ -65,15 +71,19 @@ class LUTLayer(nn.Module):
             first, second = gather_endpoints(codes, left)
             edges = quantized_interpolation(first, second, fraction)
             accumulated = self.graph.reduce(edges)
-            overflow_count = int(torch.count_nonzero(
-                (accumulated < INT32_MIN) | (accumulated > INT32_MAX)
-            ).item())
+            overflow_mask = (accumulated < INT32_MIN) | (accumulated > INT32_MAX)
             output = accumulated * self.scale[None, :]
             if return_telemetry:
+                overflow_count = int(torch.count_nonzero(overflow_mask).item())
                 saturation_count = int(torch.count_nonzero(
                     (rounded < q_min) | (rounded > q_max)
                 ).item())
-            if overflow_count or not bool(torch.isfinite(output).all()):
+                has_error = bool(overflow_count or not bool(torch.isfinite(output).all()))
+            else:
+                has_error = bool(
+                    (overflow_mask.any() | (~torch.isfinite(output)).any()).item()
+                )
+            if has_error:
                 raise ArithmeticError("quantized hard forward overflowed or produced a nonfinite value")
         if not return_telemetry:
             return output

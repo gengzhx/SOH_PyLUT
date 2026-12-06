@@ -1,0 +1,50 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+stages:
+  - baseline
+  - compression
+  - postcalibration_grid
+  - postcalibration_battery_budget
+  - postcalibration_label_budget
+  - postcalibration_eval
+
+baseline:
+  config_name: workflow/soh_baseline_pikan
+  overrides: []
+
+compression:
+  config_name: workflow/soh_compression
+  overrides:
+    - compress.matrix_config=matrix/soh_compression_tiers
+    - compress.prune_finetune.enabled=true
+    - "evaluation.splits=[val,test]"
+
+postcalibration_grid:
+  config_name: workflow/soh_postcalibration_grid
+  overrides:
+    - "selection.tags=[M100_R16_B8,M25_R8_B4,M12.5_R4_B4]"
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda
+
+postcalibration_battery_budget:
+  config_name: workflow/soh_postcalibration_battery_budget
+  overrides:
+    - "selection.tags=[M100_R16_B8,M25_R8_B4,M12.5_R4_B4]"
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda
+
+postcalibration_label_budget:
+  config_name: workflow/soh_postcalibration_label_budget
+  overrides:
+    - "selection.tags=[M100_R16_B8,M25_R8_B4,M12.5_R4_B4]"
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda
+
+postcalibration_eval:
+  config_name: workflow/soh_postcalibration_eval
+  overrides:
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda

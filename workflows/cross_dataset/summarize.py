@@ -80,13 +80,41 @@ def _aggregate_metrics(df: pd.DataFrame, group_cols: list[str], metric_cols: lis
     return rows
 
 
+def _first_existing_file(candidates: list[Path]) -> Path | None:
+    """返回候选路径列表中首个存在的文件路径，不存在则返回 None。"""
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def _collect_postcalibration_frames(
+    stage_dir: str,
+    dataset_name: Any,
+    split: str,
+    repository: RepositoryContext,
+    runs_frames: list[pd.DataFrame],
+    adv_frames: list[pd.DataFrame],
+) -> None:
+    """读取后校准阶段指定 split 下的 runs.csv 与 physics_advantage.csv，并追加数据集标签。"""
+    eval_dir = _resolve_eval_split_dir(stage_dir, split, repository)
+    runs_df = pd.read_csv(eval_dir / "runs.csv")
+    runs_df["dataset"] = dataset_name
+    runs_frames.append(runs_df)
+    adv_path = eval_dir / "physics_advantage.csv"
+    if adv_path.is_file():
+        adv_df = pd.read_csv(adv_path)
+        adv_df["dataset"] = dataset_name
+        adv_frames.append(adv_df)
+
+
 def run_cross_dataset_summary(
     cfg: dict[str, Any],
     *,
     context: RepositoryContext | None = None,
     resume_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """汇总多数据集的基础模型、压缩退化、后校准主网格恢复与标签预算优势总表。"""
+    """汇总多数据集的基础模型、压缩退化、后校准主网格恢复、电池预算与标签预算优势总表。"""
     repository = context if context is not None else require_repository_root()
     output, resolved_cfg = prepare_workflow_dir(cfg, repository, resume_dir)
 
@@ -97,6 +125,8 @@ def run_cross_dataset_summary(
     compression_frames: list[pd.DataFrame] = []
     recovery_frames: list[pd.DataFrame] = []
     physics_frames: list[pd.DataFrame] = []
+    battery_frames: list[pd.DataFrame] = []
+    battery_physics_frames: list[pd.DataFrame] = []
     budget_frames: list[pd.DataFrame] = []
     budget_physics_frames: list[pd.DataFrame] = []
     included_datasets: list[str] = []
@@ -109,10 +139,13 @@ def run_cross_dataset_summary(
         base_dir = _resolve_stage_dir(entry, "baseline_dir", "baseline", repository)
         if base_dir:
             base_path = resolve_path(repository.root, base_dir)
-            csv_path = base_path / "evaluation" / "train" / split / "grouped_summary.csv"
-            if not csv_path.is_file():
-                csv_path = base_path / "evaluation" / "train" / "grouped_summary.csv"
-            if csv_path.is_file():
+            csv_path = _first_existing_file([
+                base_path / "evaluation" / "train" / split / "grouped_summary.csv",
+                base_path / "evaluation" / "train" / "grouped_summary.csv",
+                base_path / split / "grouped_summary.csv",
+                base_path / "grouped_summary.csv",
+            ])
+            if csv_path is not None:
                 df = pd.read_csv(csv_path)
                 df["dataset"] = dataset_name
                 baseline_frames.append(df)
@@ -121,10 +154,12 @@ def run_cross_dataset_summary(
         comp_dir = _resolve_stage_dir(entry, "compression_dir", "compression", repository)
         if comp_dir:
             comp_path = resolve_path(repository.root, comp_dir)
-            csv_path = comp_path / "evaluation" / split / "summary.csv"
-            if not csv_path.is_file():
-                csv_path = comp_path / "evaluation" / "summary.csv"
-            if csv_path.is_file():
+            csv_path = _first_existing_file([
+                comp_path / "evaluation" / split / "summary.csv",
+                comp_path / split / "summary.csv",
+                comp_path / "evaluation" / "summary.csv",
+            ])
+            if csv_path is not None:
                 df = pd.read_csv(csv_path)
                 df["dataset"] = dataset_name
                 compression_frames.append(df)
@@ -132,28 +167,21 @@ def run_cross_dataset_summary(
 
         post_dir = _resolve_stage_dir(entry, "postcalibrate_dir", "postcalibration_grid", repository)
         if post_dir:
-            eval_dir = _resolve_eval_split_dir(post_dir, split, repository)
-            runs_df = pd.read_csv(eval_dir / "runs.csv")
-            runs_df["dataset"] = dataset_name
-            recovery_frames.append(runs_df)
-            adv_path = eval_dir / "physics_advantage.csv"
-            if adv_path.is_file():
-                adv_df = pd.read_csv(adv_path)
-                adv_df["dataset"] = dataset_name
-                physics_frames.append(adv_df)
+            _collect_postcalibration_frames(post_dir, dataset_name, split, repository, recovery_frames, physics_frames)
+            used = True
+
+        battery_dir = _resolve_stage_dir(entry, "battery_budget_dir", "postcalibration_battery_budget", repository)
+        if battery_dir:
+            _collect_postcalibration_frames(
+                battery_dir, dataset_name, split, repository, battery_frames, battery_physics_frames
+            )
             used = True
 
         budget_dir = _resolve_stage_dir(entry, "label_budget_dir", "postcalibration_label_budget", repository)
         if budget_dir:
-            eval_dir = _resolve_eval_split_dir(budget_dir, split, repository)
-            runs_df = pd.read_csv(eval_dir / "runs.csv")
-            runs_df["dataset"] = dataset_name
-            budget_frames.append(runs_df)
-            adv_path = eval_dir / "physics_advantage.csv"
-            if adv_path.is_file():
-                adv_df = pd.read_csv(adv_path)
-                adv_df["dataset"] = dataset_name
-                budget_physics_frames.append(adv_df)
+            _collect_postcalibration_frames(
+                budget_dir, dataset_name, split, repository, budget_frames, budget_physics_frames
+            )
             used = True
 
         if used:
@@ -167,6 +195,8 @@ def run_cross_dataset_summary(
         "cross_dataset_compression_csv": None,
         "cross_dataset_recovery_csv": None,
         "cross_dataset_physics_advantage_csv": None,
+        "cross_dataset_battery_budget_csv": None,
+        "cross_dataset_battery_budget_physics_advantage_csv": None,
         "cross_dataset_label_budget_csv": None,
         "cross_dataset_label_budget_physics_advantage_csv": None,
     }
@@ -218,34 +248,38 @@ def run_cross_dataset_summary(
         write_csv(path, adv_rows)
         outputs["cross_dataset_physics_advantage_csv"] = str(path)
 
-    if budget_frames:
-        all_budget = pd.concat(budget_frames, ignore_index=True)
-        budget_rows = _aggregate_metrics(
-            all_budget,
-            ["dataset", "source_tag", "train_battery_count", "label_fraction", "method"],
-            list(METRICS),
-        )
-        path = output / "cross_dataset_label_budget.csv"
-        write_csv(path, budget_rows)
-        outputs["cross_dataset_label_budget_csv"] = str(path)
+    for prefix, r_frames, a_frames in (
+        ("battery_budget", battery_frames, battery_physics_frames),
+        ("label_budget", budget_frames, budget_physics_frames),
+    ):
+        if r_frames:
+            all_b = pd.concat(r_frames, ignore_index=True)
+            b_rows = _aggregate_metrics(
+                all_b,
+                ["dataset", "source_tag", "train_battery_count", "label_fraction", "method"],
+                list(METRICS),
+            )
+            path = output / f"cross_dataset_{prefix}.csv"
+            write_csv(path, b_rows)
+            outputs[f"cross_dataset_{prefix}_csv"] = str(path)
 
-    if budget_physics_frames:
-        all_b_adv = pd.concat(budget_physics_frames, ignore_index=True)
-        b_adv_rows = _aggregate_metrics(
-            all_b_adv,
-            [
-                "dataset",
-                "train_battery_count",
-                "label_fraction",
-                "method",
-                "reference_method",
-                "reference_label_fraction",
-            ],
-            delta_cols,
-        )
-        path = output / "cross_dataset_label_budget_physics_advantage.csv"
-        write_csv(path, b_adv_rows)
-        outputs["cross_dataset_label_budget_physics_advantage_csv"] = str(path)
+        if a_frames:
+            all_b_adv = pd.concat(a_frames, ignore_index=True)
+            b_adv_rows = _aggregate_metrics(
+                all_b_adv,
+                [
+                    "dataset",
+                    "train_battery_count",
+                    "label_fraction",
+                    "method",
+                    "reference_method",
+                    "reference_label_fraction",
+                ],
+                delta_cols,
+            )
+            path = output / f"cross_dataset_{prefix}_physics_advantage.csv"
+            write_csv(path, b_adv_rows)
+            outputs[f"cross_dataset_{prefix}_physics_advantage_csv"] = str(path)
 
     summary = {
         "status": "success",

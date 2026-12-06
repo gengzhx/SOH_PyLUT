@@ -58,8 +58,12 @@ def run_baseline(
 
     search_dir = output / "evaluation" / "search"
     train_dir = output / "evaluation" / "train"
-    search_eval = run_evaluation_stage(
-        cfg["summary"], search_models, repository, search_dir, dataset=dataset,
+    search_eval = (
+        run_evaluation_stage(
+            cfg["summary"], search_models, repository, search_dir, dataset=dataset,
+        )
+        if search_models
+        else None
     )
     train_eval = run_evaluation_stage(
         cfg["summary"], train_models, repository, train_dir, dataset=dataset,
@@ -70,8 +74,10 @@ def run_baseline(
         "output_dir": str(output),
         "trained_models_index": str(trained_index_path),
         "pikan_seed0_checkpoint": pikan_seed0_ckpt,
-        "search_result": str(
-            output / "experiments" / "search" / "experiment_result.yaml"
+        "search_result": (
+            str(output / "experiments" / "search" / "experiment_result.yaml")
+            if search_models
+            else None
         ),
         "training_results": {
             seed: str(
@@ -80,11 +86,11 @@ def run_baseline(
             for seed in cfg["train"]["seeds"]
         },
         "evaluation_summaries": {
-            "search": str(search_dir / "summary.yaml"),
+            "search": str(search_dir / "summary.yaml") if search_eval is not None else None,
             "train": str(train_dir / "summary.yaml"),
         },
         "evaluation_csvs": {
-            "search": search_eval["summary_csv"],
+            "search": search_eval["summary_csv"] if search_eval is not None else None,
             "train": train_eval["summary_csv"],
             "train_grouped": train_eval["grouped_summary_csv"],
         },

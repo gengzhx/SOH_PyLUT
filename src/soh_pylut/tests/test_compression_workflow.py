@@ -247,3 +247,30 @@ def test_quantization_only_and_pruned_quantization_without_lut(repository, monke
     ))
     train_res = run_train(postcal_cfg, context=context)
     assert train_res["status"] == "success"
+
+
+def test_compression_workflow_prune_finetune_from_compact_asset(repository):
+    context, checkpoint, _ = repository
+    wf_cfg = to_plain_dict(compose_config(
+        context.root / "configs",
+        config_name="workflow/soh_compression",
+        overrides=[
+            f"compress.source_checkpoint={checkpoint.relative_to(context.root)}",
+            "compress.prune_finetune.enabled=true",
+            'compress.prune_finetune.overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=8","data.dataloader.val.batch_size=8"]',
+            'compress.overrides=["matrix.grids=[{compression:{retention_percentage:[25.0,100.0],resolution:[2],quantization_bit:[null,4]}}]"]',
+            "evaluation.oracle_samples=2",
+            "evaluation.max_pairs=6",
+        ],
+    ))
+    result = MODULE.run_compression_workflow(wf_cfg, context=context)
+    assert result["status"] == "success"
+    assert result["compressed_count"] == 4
+    index_data = yaml.safe_load(Path(result["compression_index"]).read_text(encoding="utf-8"))
+    assert "M25" in index_data["finetuned_compact_assets"]
+    assert "M100" not in index_data["finetuned_compact_assets"]
+    assert Path(index_data["finetuned_compact_assets"]["M25"]).is_file()
+    for entry in index_data["models"]:
+        loaded = load_model_asset(entry["asset"])
+        assert loaded.solution_u is not None
+

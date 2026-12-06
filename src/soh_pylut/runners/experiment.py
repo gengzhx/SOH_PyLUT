@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from copy import deepcopy
 from datetime import UTC, datetime
+import multiprocessing
+import os
 from pathlib import Path
 import traceback
 from typing import Any
 from uuid import uuid4
+import torch
 from tqdm.auto import tqdm
 
 from soh_pylut.experiments.results import (
@@ -137,6 +141,19 @@ def _run_job(
     job["finished_at"] = now_iso()
 
 
+def _run_job_worker(
+    job: ExperimentJobResult,
+    repo_root_str: str,
+    job_dir_str: str,
+    num_threads: int,
+) -> ExperimentJobResult:
+    """子进程执行单个实验 job，由主进程统一收集并持久化状态。"""
+    torch.set_num_threads(max(1, int(num_threads)))
+    repository = require_repository_root(Path(repo_root_str))
+    _run_job(job, repository, Path(job_dir_str), "continue")
+    return job
+
+
 def _finish_with_error(
     state: ExperimentResult,
     current_job: ExperimentJobResult | None,
@@ -255,33 +272,88 @@ def run_experiment(
 
     try:
         _save_progress(state)
+        max_workers = max(1, int(settings.get("max_workers", 1)))
 
-        # 2. 按配置顺序执行任务；已成功的任务直接跳过。
-        with tqdm(
-            state["jobs"],
-            desc=state["name"],
-            unit="job",
-            disable=not show_progress,
-        ) as jobs:
-            for job in jobs:
+        # 2. 执行未成功任务；已成功的任务直接跳过。
+        if max_workers == 1:
+            with tqdm(
+                state["jobs"],
+                desc=state["name"],
+                unit="job",
+                disable=not show_progress,
+            ) as jobs:
+                for job in jobs:
+                    if job["status"] == "success":
+                        if on_job_update is not None:
+                            on_job_update(job)
+                        continue
+
+                    current_job = job
+                    job["status"] = "running"
+                    job["started_at"] = now_iso()
+                    job["error"] = None
+                    _save_progress(state)
+
+                    job_dir = output_dir / "jobs" / f"{job['index']:03d}"
+                    _run_job(job, repository, job_dir, on_error)
+
+                    _save_progress(state)
+                    if on_job_update is not None:
+                        on_job_update(job)
+                    current_job = None
+        else:
+            pending_jobs = []
+            for job in state["jobs"]:
                 if job["status"] == "success":
                     if on_job_update is not None:
                         on_job_update(job)
-                    continue
+                else:
+                    job["status"] = "running"
+                    job["started_at"] = now_iso()
+                    job["error"] = None
+                    pending_jobs.append(job)
 
-                current_job = job
-                job["status"] = "running"
-                job["started_at"] = now_iso()
-                job["error"] = None
+            if pending_jobs:
                 _save_progress(state)
-
-                job_dir = output_dir / "jobs" / f"{job['index']:03d}"
-                _run_job(job, repository, job_dir, on_error)
-
-                _save_progress(state)
-                if on_job_update is not None:
-                    on_job_update(job)
-                current_job = None
+                threads_per_worker = max(1, (os.cpu_count() or 4) // max_workers)
+                mp_ctx = multiprocessing.get_context("spawn")
+                with (
+                    tqdm(
+                        total=len(pending_jobs),
+                        desc=state["name"],
+                        unit="job",
+                        disable=not show_progress,
+                    ) as bar,
+                    ProcessPoolExecutor(max_workers=max_workers, mp_context=mp_ctx) as pool,
+                ):
+                    future_to_idx = {
+                        pool.submit(
+                            _run_job_worker,
+                            deepcopy(job),
+                            str(repository.root),
+                            str(output_dir / "jobs" / f"{job['index']:03d}"),
+                            threads_per_worker,
+                        ): job["index"]
+                        for job in pending_jobs
+                    }
+                    first_error: RuntimeError | None = None
+                    for future in as_completed(future_to_idx):
+                        idx = future_to_idx[future]
+                        updated_job = future.result()
+                        state["jobs"][idx] = updated_job
+                        _save_progress(state)
+                        if on_job_update is not None:
+                            on_job_update(updated_job)
+                        bar.update(1)
+                        if updated_job["status"] == "failed" and on_error != "continue" and first_error is None:
+                            err = updated_job.get("error") or {}
+                            first_error = RuntimeError(
+                                f"job {updated_job['name']} failed: {err.get('type')}: {err.get('message')}"
+                            )
+                            for pending_future in future_to_idx:
+                                pending_future.cancel()
+                    if first_error is not None:
+                        raise first_error
 
         # 4. 汇总整组任务的最终状态。
         has_failure = any(

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
+import shutil
 import sys
 from typing import Any
 
@@ -14,7 +16,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from soh_pylut.compression.artifacts import load_model_asset
+from soh_pylut.compression.artifacts import export_calibrated_asset, load_model_asset
 from soh_pylut.compression.cost import representation_cost, tensor_bytes
 from soh_pylut.data_build.storage import read_soh_split
 from soh_pylut.evaluation.compression import evaluate_solution
@@ -28,6 +30,8 @@ from soh_pylut.modeling.compact_pikan import CompactKAN
 from soh_pylut.modeling.loading import initialize_model
 from soh_pylut.modeling.lut_pikan import LUTKAN
 from soh_pylut.runners.components import build_model
+from soh_pylut.runners.compress import run_compress
+from soh_pylut.runners.experiment import run_experiment
 from soh_pylut.runners.matrix import run_matrix
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.runtime.paths import resolve_path
@@ -60,6 +64,137 @@ def resolve_source_checkpoint(
     raise ValueError("set either compress.source_checkpoint or compress.trained_model_index")
 
 
+def _collect_pruned_retentions(grids: list[dict[str, Any]]) -> list[float]:
+    retentions: set[float] = set()
+    for block in grids:
+        comp = block.get("compression") or {}
+        raw = comp.get("retention_percentage", [])
+        vals = raw if isinstance(raw, (list, tuple)) else [raw]
+        for v in vals:
+            if v is not None and float(v) < 100.0:
+                retentions.add(float(v))
+    return sorted(retentions)
+
+
+def _prepare_finetuned_compact_assets(
+    retentions: list[float],
+    *,
+    checkpoint: Path,
+    pf_cfg: Mapping[str, Any],
+    device: str,
+    repository: RepositoryContext,
+    output: Path,
+) -> tuple[dict[float, str], str]:
+    """对 M < 100% 先剪枝为 CompactKAN，再用 single_pruned 在连续域微调后导出自包含资产。"""
+    source_cfg = read_yaml(checkpoint.parent.parent / "config.yaml")
+    raw_root = source_cfg["data"]["dataset_root"]
+    dataset_root = str(resolve_path(repository.root, raw_root))
+    init_dir = output / "prune_init"
+    finetuned_dir = output / "prune_finetuned"
+    init_dir.mkdir(parents=True, exist_ok=True)
+    finetuned_dir.mkdir(parents=True, exist_ok=True)
+
+    finetuned_assets: dict[float, str] = {}
+    jobs: list[dict[str, Any]] = []
+    job_meta: list[tuple[float, Path, Path]] = []
+
+    for ret in retentions:
+        tag = f"M{ret:g}"
+        init_asset = init_dir / f"{tag}.pt"
+        ft_asset = finetuned_dir / f"{tag}.pt"
+        if ft_asset.is_file():
+            finetuned_assets[ret] = str(ft_asset)
+            continue
+        if not init_asset.is_file():
+            comp_cfg = to_plain_dict(compose_config(
+                repository.root / "configs",
+                config_name="compress",
+                overrides=[
+                    f"run.path={output / 'prune_init_runs'}",
+                    f"run.experiment=prune_{tag}",
+                    f"source.checkpoint={checkpoint}",
+                    f"compression.retention_percentage={ret}",
+                    "compression.resolution=null",
+                    "compression.quantization_bit=null",
+                    f"compression.device={device}",
+                ],
+            ))
+            res = run_compress(comp_cfg, context=repository)
+            shutil.copy2(res["asset"], init_asset)
+        jobs.append({
+            "name": f"finetune_{tag}",
+            "type": "train",
+            "config_name": str(pf_cfg.get("config_name", "postcalibration/single_pruned")),
+            "overrides": [
+                f"model.asset_path={init_asset}",
+                f"data.dataset_root={dataset_root}",
+                f"run.seed={int(pf_cfg.get('seed', 0))}",
+                "execution.post_fit_test=false",
+                f"run.path={output / 'prune_finetune_runs'}",
+                f"run.experiment=finetune_{tag}",
+                *[str(o) for o in (pf_cfg.get("overrides") or [])],
+            ],
+        })
+        job_meta.append((ret, init_asset, ft_asset))
+
+    if jobs:
+        exp_res = run_experiment(
+            {
+                "experiment": {
+                    "name": "prune_compact_finetune",
+                    "on_error": "raise",
+                    "jobs": jobs,
+                }
+            },
+            context=repository,
+            resume_dir=output / "prune_finetune",
+            show_progress=True,
+        )
+        if exp_res["status"] != "success":
+            raise RuntimeError(f"剪枝连续微调失败：{exp_res.get('error')}")
+        for (ret, init_asset, ft_asset), job_rec in zip(job_meta, exp_res["jobs"]):
+            if not ft_asset.is_file():
+                export_calibrated_asset(
+                    init_asset,
+                    job_rec["result"]["best_checkpoint"],
+                    ft_asset,
+                )
+            finetuned_assets[ret] = str(ft_asset)
+
+    return finetuned_assets, dataset_root
+
+
+def _rewrite_grids_for_finetuned(
+    grids: list[dict[str, Any]],
+    *,
+    checkpoint: Path,
+    finetuned_assets: Mapping[float, str],
+    dataset_root: str,
+) -> list[dict[str, Any]]:
+    rewritten: list[dict[str, Any]] = []
+    for block in grids:
+        comp = block.get("compression") or {}
+        raw = comp.get("retention_percentage", [None])
+        vals = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+        for ret in vals:
+            sub = deepcopy(block)
+            sub.setdefault("compression", {})["retention_percentage"] = [ret]
+            if ret is not None and float(ret) < 100.0:
+                sub["source"] = {
+                    "checkpoint": [None],
+                    "asset": [finetuned_assets[float(ret)]],
+                    "dataset_root": [dataset_root],
+                }
+            else:
+                sub["source"] = {
+                    "checkpoint": [str(checkpoint)],
+                    "asset": [None],
+                    "dataset_root": [None],
+                }
+            rewritten.append(sub)
+    return rewritten
+
+
 def run_compression_grid_stage(
     cfg: dict[str, Any],
     repository: RepositoryContext,
@@ -78,10 +213,45 @@ def run_compression_grid_stage(
         config_name=cfg["matrix_config"],
         overrides=cfg.get("overrides", []),
     ))["matrix"]
+
+    pf_cfg = cfg.get("prune_finetune") or {}
+    finetuned_assets: dict[float, str] = {}
+    if pf_cfg.get("enabled", False):
+        retentions = _collect_pruned_retentions(matrix_cfg.get("grids") or [])
+        if retentions:
+            finetuned_assets, dataset_root = _prepare_finetuned_compact_assets(
+                retentions,
+                checkpoint=checkpoint,
+                pf_cfg=pf_cfg,
+                device=str(cfg["device"]),
+                repository=repository,
+                output=output,
+            )
+            matrix_cfg["grids"] = _rewrite_grids_for_finetuned(
+                matrix_cfg["grids"],
+                checkpoint=checkpoint,
+                finetuned_assets=finetuned_assets,
+                dataset_root=dataset_root,
+            )
+            matrix_cfg["fixed_overrides"] = [
+                item
+                for item in matrix_cfg.get("fixed_overrides", [])
+                if not str(item).startswith("source.")
+            ]
+        else:
+            matrix_cfg["fixed_overrides"] = [
+                *matrix_cfg.get("fixed_overrides", []),
+                f"source.checkpoint={checkpoint}",
+            ]
+    else:
+        matrix_cfg["fixed_overrides"] = [
+            *matrix_cfg.get("fixed_overrides", []),
+            f"source.checkpoint={checkpoint}",
+        ]
+
     matrix_cfg["fixed_overrides"] = [
         *matrix_cfg.get("fixed_overrides", []),
         f"run.path={output / 'compression_runs'}",
-        f"source.checkpoint={checkpoint}",
         f"compression.device={cfg['device']}",
     ]
 
@@ -104,14 +274,14 @@ def run_compression_grid_stage(
             "asset": record["artifact"],
         })
 
-    write_yaml(
-        index_path,
-        {
-            "dataset": dataset,
-            "source_checkpoint": str(checkpoint),
-            "models": models,
-        },
-    )
+    payload: dict[str, Any] = {
+        "dataset": dataset,
+        "source_checkpoint": str(checkpoint),
+        "models": models,
+    }
+    if finetuned_assets:
+        payload["finetuned_compact_assets"] = {f"M{k:g}": v for k, v in finetuned_assets.items()}
+    write_yaml(index_path, payload)
     return models, checkpoint
 
 

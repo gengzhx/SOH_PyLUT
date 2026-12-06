@@ -1,0 +1,29 @@
+# @package _global_
+defaults:
+  - /matrix
+  - _self_
+
+matrix:
+  name: soh_pikan_compression_pruned_lt100
+  output_dir: runs/workflows/compression/matrix
+  job_type: compress
+  config_name: compress
+  fixed_overrides:
+    - source.checkpoint=runs/soh_pikan/20261122T062017573661Z-34720fb5/checkpoints/best.ckpt
+    - compression.device=cpu
+  grids:
+    # 1. M < 100% 仅剪枝微调（4 个）
+    - compression:
+        retention_percentage: [12.5, 25.0, 50.0, 75.0]
+        resolution: [null]
+        quantization_bit: [null]
+    # 2. M < 100% Float LUT（4 × 7 = 28 个）
+    - compression:
+        retention_percentage: [12.5, 25.0, 50.0, 75.0]
+        resolution: [2, 4, 8, 16, 32, 64, 128]
+        quantization_bit: [null]
+    # 3. M < 100% 联合量化 LUT（4 × 7 × 3 = 84 个）
+    - compression:
+        retention_percentage: [12.5, 25.0, 50.0, 75.0]
+        resolution: [2, 4, 8, 16, 32, 64, 128]
+        quantization_bit: [4, 8, 16]

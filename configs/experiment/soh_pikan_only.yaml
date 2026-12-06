@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - /experiment
+  - _self_
+
+experiment:
+  name: soh_pikan_only
+  on_error: raise
+  jobs:
+    - name: pikan
+      type: train
+      config_name: training/soh_pikan

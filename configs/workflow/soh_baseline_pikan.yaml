@@ -1,0 +1,27 @@
+# @package _global_
+workflow:
+  name: soh_pikan_preset
+  output_dir: runs/baseline
+  export_dir: record/data/baseline
+
+dataset: HUST
+dataset_root: data/processed/hust_battery_v001
+
+search:
+  enabled: false
+  preset_best_params:
+    pikan:
+      task.alpha: 0.01
+      task.beta: 1.0
+  config_name: experiment/soh_loss_search
+  overrides: []
+
+train:
+  config_name: experiment/soh_pikan_only
+  overrides: []
+  seeds: [0]
+  training_overrides: []
+
+summary:
+  split: test
+  splits: [val, test]

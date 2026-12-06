@@ -318,6 +318,7 @@ def run_deployment_workflow(
                     input_count=int(timing["input_count"]),
                     upload=bool(hw_cfg.get("upload", True)),
                     core_dir=core_dir,
+                    reboot_bootsel_after=(target == "rp2040"),
                 )
                 rec["hardware"] = hw_res
                 _save_records(output, table)

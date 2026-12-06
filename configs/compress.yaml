@@ -4,6 +4,8 @@ run:
   ckpt_path: null
 source:
   checkpoint: null
+  asset: null
+  dataset_root: null
 compression:
   device: cpu
   chunk_size: 2048

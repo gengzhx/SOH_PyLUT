@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - tiers_base
+  - _self_
+
+workflow:
+  name: mit_tiers_pipeline
+
+dataset: MIT
+dataset_root: data/processed/mit_battery_v001

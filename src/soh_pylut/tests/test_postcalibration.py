@@ -183,7 +183,7 @@ def test_postcalibration_workflows_end_to_end(postcal_repo):
     wp_mod = _load_workflow("postcal_wp", "workflows/postcalibration/run_wrong_physics.py")
     eval_mod = _load_workflow("postcal_eval", "workflows/postcalibration/run_evaluate.py")
 
-    # Step 1: 仅消费 2 个量化 LUT 资产（自动过滤 Bfloat 与 quant_B8），跑 3 种方法 × 1 seed
+    # Step 1: 仅消费 2 个量化 LUT 资产（自动过滤 Bfloat 与 quant_B8），跑 3 种方法 × 1 seed（验证并行 max_workers=2）
     grid_wf_cfg = to_plain_dict(compose_config(
         repository.root / "configs",
         config_name="workflow/soh_postcalibration_grid",
@@ -193,6 +193,7 @@ def test_postcalibration_workflows_end_to_end(postcal_repo):
         ],
     ))
     grid_wf_cfg["matrix"]["overrides"] = [
+        "matrix.max_workers=2",
         'matrix.fixed_overrides=["trainer.max_epochs=1","data.dataloader.train.batch_size=16","data.dataloader.val.batch_size=16"]',
         'matrix.grids=[{task:{method:[data_only,data_physics]},data:{label_fraction:[1.0],train_battery_count:[null]},run:{seed:[0]}},{task:{method:[physics_only]},data:{label_fraction:[0.0],train_battery_count:[null]},run:{seed:[0]}}]',
     ]

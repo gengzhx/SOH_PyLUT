@@ -116,7 +116,7 @@ def test_cross_dataset_pipeline_end_to_end(tmp_path):
     shutil.copytree(ROOT / "configs", tmp_path / "configs")
     (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     (tmp_path / "src").mkdir()
-    _build_synthetic_soh_dataset(tmp_path / "data/processed/xjtu_battery_v001", seed=101)
+    _build_synthetic_soh_dataset(tmp_path / "data/processed/xjtu_battery_v002", seed=101)
     repository = require_repository_root(tmp_path)
 
     # 缩小 HPO 搜索预算以快速完成全 6 模型 + HPO 闭环测试
@@ -178,9 +178,9 @@ def test_cross_dataset_pipeline_end_to_end(tmp_path):
     stages = result["stages"]
     assert stages["baseline"]["status"] == "success"
     assert Path(stages["baseline"]["pikan_seed0_checkpoint"]).is_file()
-    # 确认 HPO 和训练均真实消费了 xjtu_battery_v001
+    # 确认 HPO 和训练均真实消费了 xjtu_battery_v002
     hpo_res = read_yaml(stages["baseline"]["search_result"])
-    assert "xjtu_battery_v001" in hpo_res["jobs"][0]["result"]["best_train_config"]["data"]["dataset_root"]
+    assert "xjtu_battery_v002" in hpo_res["jobs"][0]["result"]["best_train_config"]["data"]["dataset_root"]
 
     assert stages["compression"]["compressed_count"] == 4
     test_comp_df = pd.read_csv(stages["compression"]["evaluation"]["test"]["summary_csv"])

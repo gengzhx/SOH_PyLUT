@@ -13,6 +13,7 @@ datasets:
     baseline_dir: null
     compression_dir: null
     postcalibrate_dir: null
+    battery_budget_dir: null
     label_budget_dir: null
     eval_dir: null
   XJTU:
@@ -20,6 +21,7 @@ datasets:
     baseline_dir: null
     compression_dir: null
     postcalibrate_dir: null
+    battery_budget_dir: null
     label_budget_dir: null
     eval_dir: null
   MIT:
@@ -27,6 +29,7 @@ datasets:
     baseline_dir: null
     compression_dir: null
     postcalibrate_dir: null
+    battery_budget_dir: null
     label_budget_dir: null
     eval_dir: null
   TJU:
@@ -34,5 +37,6 @@ datasets:
     baseline_dir: null
     compression_dir: null
     postcalibrate_dir: null
+    battery_budget_dir: null
     label_budget_dir: null
     eval_dir: null

@@ -7,4 +7,4 @@ workflow:
   name: xjtu_pipeline
 
 dataset: XJTU
-dataset_root: data/processed/xjtu_battery_v001
+dataset_root: data/processed/xjtu_battery_v002

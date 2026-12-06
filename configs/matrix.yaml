@@ -2,6 +2,7 @@ matrix:
   name: default
   output_dir: runs/matrices
   on_error: raise
+  max_workers: 1
   job_type: train
   config_name: training/soh_mlp
   fixed_overrides: []

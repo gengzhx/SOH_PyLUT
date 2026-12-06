@@ -1,6 +1,7 @@
 """后校准视图构建：电池选择、按 pair 比例抽样与物理锚点提取。"""
 
 from collections.abc import Mapping
+from functools import lru_cache
 import hashlib
 import math
 from numbers import Integral
@@ -33,6 +34,7 @@ def select_training_batteries(
     return np.isin(battery_index, selected)
 
 
+@lru_cache(maxsize=64)
 def sample_pair_indices(count: int, fraction: float, *, seed: int, role: str) -> np.ndarray:
     """按固定哈希排名抽取指定比例的 pair 索引，保证不同比例间嵌套。"""
     if not 0.0 <= fraction <= 1.0:
@@ -45,7 +47,18 @@ def sample_pair_indices(count: int, fraction: float, *, seed: int, role: str) ->
     ranked = sorted(range(count), key=lambda idx: (
         hashlib.sha256(f"{seed}\0{role}\0pair\0{idx}".encode()).digest(), idx,
     ))
-    return np.sort(np.asarray(ranked[:keep_count], dtype=np.int64))
+    idx = np.sort(np.asarray(ranked[:keep_count], dtype=np.int64))
+    idx.setflags(write=False)
+    return idx
+
+
+@lru_cache(maxsize=16)
+def _cached_soh_split(root_str: str, role: str, mtime_ns: int) -> dict[str, np.ndarray]:
+    del mtime_ns
+    loaded = read_soh_split(Path(root_str), role, SOURCE_FIELDS)
+    for arr in loaded.values():
+        arr.setflags(write=False)
+    return loaded
 
 
 def build_physics_anchor_view(arrays: Mapping[str, np.ndarray]) -> dict[str, Tensor]:
@@ -90,13 +103,17 @@ def read_calibration_view(
     if role not in ("train", "val"):
         raise ValueError("calibration views only read train/val")
 
-    source = read_soh_split(root, role, SOURCE_FIELDS)
+    split_path = Path(root) / role / f"{role}.npz"
+    source = _cached_soh_split(str(Path(root).resolve()), role, split_path.stat().st_mtime_ns)
     selection_mask = select_training_batteries(
         source["battery_index"],
         count=train_battery_count if role == "train" else None,
         seed=seed,
     )
-    arrays = {key: value[selection_mask] for key, value in source.items()}
+    if selection_mask.all():
+        arrays = {key: np.array(value, copy=True) for key, value in source.items()}
+    else:
+        arrays = {key: value[selection_mask] for key, value in source.items()}
 
     pools: dict[str, dict[str, Tensor]] = {
         "physics": {key: torch.from_numpy(arrays[key]) for key in PHYSICS_FIELDS},

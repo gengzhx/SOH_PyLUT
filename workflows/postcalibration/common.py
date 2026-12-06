@@ -16,7 +16,7 @@ from soh_pylut.evaluation.postcalibration import (
     evaluate_postcalibration_assets,
     infer_physics_condition,
 )
-from soh_pylut.runners.matrix import run_matrix
+from soh_pylut.runners.postcalibration_batch import run_postcalibration_matrix
 from soh_pylut.runtime.context import RepositoryContext
 from soh_pylut.runtime.paths import resolve_path
 from soh_pylut.utils.config import compose_config, to_plain_dict
@@ -192,7 +192,7 @@ def run_stage_matrix_and_eval(
             f"data.dataset_root={dataset_root}",
         ]
 
-        matrix_res = run_matrix(
+        matrix_res = run_postcalibration_matrix(
             matrix_cfg,
             context=repository,
             resume_dir=output / "matrix",

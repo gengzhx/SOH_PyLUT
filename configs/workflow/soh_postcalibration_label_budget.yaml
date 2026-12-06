@@ -8,7 +8,7 @@ compression_index: ???   # 上游 compressed_models.yaml 路径
 dataset_root: data/processed/hust_battery_v001
 
 selection:
-  tags: null
+  tags: [M100_R16_B8, M25_R8_B4, M12.5_R4_B4]
 
 matrix:
   config_name: matrix/soh_postcalibration_label_budget

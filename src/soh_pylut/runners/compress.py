@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from soh_pylut.compression.artifacts import save_model_asset
+from soh_pylut.compression.artifacts import load_model_asset, save_model_asset
 from soh_pylut.compression.domains import trace_domains
 from soh_pylut.compression.lut_builder import build_float_lut
 from soh_pylut.compression.pruning import build_pruned_mask, edge_importance, rank_edges
@@ -27,14 +27,24 @@ from soh_pylut.modeling.layers.active_edges import all_active_edges
 
 def _source_configuration(
     cfg: dict[str, Any], repository: RepositoryContext,
-) -> tuple[dict[str, Any], Path]:
+) -> tuple[str, dict[str, Any] | None, Path, Path | None]:
     raw_checkpoint = cfg["source"].get("checkpoint")
-    if not raw_checkpoint:
-        raise ValueError("source.checkpoint must explicitly name a model checkpoint")
-    checkpoint = resolve_path(repository.root, raw_checkpoint)
-    if not checkpoint.is_file():
-        raise FileNotFoundError(checkpoint)
-    return read_yaml(checkpoint.parent.parent / "config.yaml"), checkpoint
+    raw_asset = cfg["source"].get("asset")
+    if bool(raw_checkpoint) == bool(raw_asset):
+        raise ValueError("set exactly one of source.checkpoint or source.asset")
+    if raw_checkpoint:
+        checkpoint = resolve_path(repository.root, raw_checkpoint)
+        if not checkpoint.is_file():
+            raise FileNotFoundError(checkpoint)
+        source_cfg = read_yaml(checkpoint.parent.parent / "config.yaml")
+        return "checkpoint", source_cfg, checkpoint, repository.root / source_cfg["data"]["dataset_root"]
+
+    asset_path = resolve_path(repository.root, raw_asset)
+    if not asset_path.is_file():
+        raise FileNotFoundError(asset_path)
+    raw_root = cfg["source"].get("dataset_root")
+    dataset_root = resolve_path(repository.root, raw_root) if raw_root else None
+    return "asset", None, asset_path, dataset_root
 
 
 
@@ -44,22 +54,21 @@ def run_compress(
     *,
     context: RepositoryContext | None = None,
 ) -> dict[str, Any]:
-    """显式 checkpoint/紧凑资产 → 纯压缩转换 → 冻结后可选评价。
+    """显式 checkpoint/微调紧凑资产 → 剪枝/采样/量化 → 冻结后保存单文件资产。
 
     不训练，不自动搜索历史模型，不使用 Test 选择 M/R/B。
     零训练转换只读取 train 的必要输入；评价 split 在全部成员冻结后才打开。
     """
     repository = context if context is not None else require_repository_root()
     if cfg["run"].get("ckpt_path") is not None:
-        raise ValueError("compression creates a new run; use source.checkpoint, not run.ckpt_path")
+        raise ValueError("compression creates a new run; use source.checkpoint/source.asset, not run.ckpt_path")
     
     settings = cfg["compression"]
     retention = settings.get("retention_percentage")
     resolution = settings.get("resolution")
     bitwidth = settings.get("quantization_bit")
 
-    source_cfg, checkpoint = _source_configuration(cfg, repository) #获得原始模型的cfg
-    dataset = repository.root / source_cfg["data"]["dataset_root"]
+    source_kind, source_cfg, source_path, dataset = _source_configuration(cfg, repository)
 
     run = prepare_run(cfg, context=repository)
     write_yaml(run.path / "config.yaml", cfg)
@@ -69,22 +78,38 @@ def run_compress(
         settings = cfg["compression"]
         device = settings["device"]
 
-        source = initialize_model(
-            build_model(source_cfg["model"], run=run), checkpoint, checkpoint_prefix="model.",
-        ).to(device)
+        if source_kind == "checkpoint":
+            source_model_cfg = source_cfg["model"]
+            source = initialize_model(
+                build_model(source_model_cfg, run=run), source_path, checkpoint_prefix="model.",
+            ).to(device)
+        else:
+            source = load_model_asset(source_path, device=device)
+            source_model_cfg = getattr(source, "_container_cfg", None) or {}
         source.eval()
 
         solution = source.solution_u
+        if isinstance(solution, LUTKAN):
+            raise TypeError("source.asset must contain BSplineKAN or unquantized CompactKAN, got LUTKAN")
+        if isinstance(solution, CompactKAN) and solution.bitwidth is not None:
+            raise ValueError("source.asset must be a continuous (unquantized) CompactKAN before sampling/quantization")
+
+        needs_train = (
+            (retention is not None and float(retention) < 100.0 and not isinstance(solution, CompactKAN))
+            or resolution is not None
+        )
         train = None
-        if (retention is not None and float(retention) < 100.0) or resolution is not None:
+        if needs_train:
+            if dataset is None:
+                raise ValueError("source.dataset_root must be set when pruning dense model or sampling LUT from source.asset")
             train = {
                 key: torch.from_numpy(value[:cfg["limits"]["train_pairs"]])
                 for key, value in read_soh_split(
                     dataset, "train", ("x1", "x2", "battery_index"),
                 ).items()
             }
-        # 1. 剪枝（retention_percentage 非空且 < 100 时执行）
-        if retention is not None and float(retention) < 100.0:
+        # 1. 剪枝（retention_percentage 非空且 < 100 时执行；若输入已是微调后的 CompactKAN 则直接沿用其活动边）
+        if retention is not None and float(retention) < 100.0 and not isinstance(solution, CompactKAN):
             scores = edge_importance(solution, train, settings["chunk_size"])
             rankings = rank_edges(scores)
             widths = [solution.layers[0].in_features] + [
@@ -123,7 +148,7 @@ def run_compress(
         asset_path = save_model_asset(
             run.path / "asset.pt",
             source,
-            source_cfg["model"],
+            source_model_cfg,
         )
 
         result.update({

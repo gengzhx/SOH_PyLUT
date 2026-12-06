@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - tiers_base
+  - _self_
+
+workflow:
+  name: xjtu_tiers_pipeline
+
+dataset: XJTU
+dataset_root: data/processed/xjtu_battery_v002
