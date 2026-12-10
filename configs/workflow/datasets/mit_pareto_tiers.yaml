@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - pareto_tiers_base
+  - _self_
+
+workflow:
+  name: mit_pareto_tiers_pipeline
+
+dataset: MIT
+dataset_root: data/processed/mit_battery_v001
+source_checkpoint: runs/soh_pikan_preset_pikan_final/20261204T083922425522Z-7e341ca7/checkpoints/best.ckpt
+
+compression:
+  overrides:
+    - compress.matrix_config=matrix/soh_compression_pareto_tiers
+    - compress.prune_finetune.enabled=true
+    - +compress.prune_finetune.existing_assets.M12_5=runs/workflows/datasets/mit_tiers_pipeline/20261204T083922262635Z-f3da7019/stages/soh_pikan_compression/20261204T084529369217Z-27347ec8/prune_finetuned/M12.5.pt
+    - "evaluation.splits=[val,test]"

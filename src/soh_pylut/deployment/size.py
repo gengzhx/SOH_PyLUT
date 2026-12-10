@@ -9,7 +9,11 @@ import shutil
 import subprocess
 from typing import Any, Iterable, Mapping
 
-_MAP_RODATA_SOH_RE = re.compile(r"^\s+\.rodata\.soh_model\S*\s+0x[0-9A-Fa-f]+\s+(0x[0-9A-Fa-f]+)", re.MULTILINE)
+# 仅匹配行首水平缩进的输入段，避免跨空行把 RP2040 孤儿输出段与输入段重复累加
+_MAP_RODATA_SOH_RE = re.compile(
+    r"^[ \t]+\.rodata\.soh_model\S*\s+0x[0-9A-Fa-f]+\s+(0x[0-9A-Fa-f]+)",
+    re.MULTILINE,
+)
 _SIZE_TABLE_RE = re.compile(
     r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+[0-9a-fA-F]+\s+[^\s]+$",
     re.MULTILINE,
@@ -18,8 +22,13 @@ _OFFICIAL_RAM_RE = re.compile(r"RAM:\s+\[[^\]]*\].*?used\s+(\d+)\s+bytes")
 _OFFICIAL_FLASH_RE = re.compile(r"Flash:\s+\[[^\]]*\].*?used\s+(\d+)\s+bytes")
 
 
-def parse_pio_size(text: str) -> dict[str, int]:
-    """解析 PlatformIO `pio run -t size` 输出中的 text/data/bss 及官方 Flash/RAM 占用。"""
+def parse_pio_size(text: str, *, target: str | None = None) -> dict[str, int]:
+    """解析 PlatformIO `pio run -t size` 输出中的 text/data/bss 及官方 Flash/RAM 占用。
+
+    RP2040 (`framework-arduino-mbed`) 保留了大量 `.text.*`/`.rodata.*` 孤儿段，
+    PlatformIO `raspberrypi` 平台的 `SIZEPROGREGEXP` 未覆盖这些段，导致 `Flash:`
+    行严重低估；因此对 `rp2040` 在存在 Berkeley `size` 表时以 `text + data` 为准。
+    """
     metrics: dict[str, int] = {}
     table = _SIZE_TABLE_RE.search(text)
     if table:
@@ -36,7 +45,7 @@ def parse_pio_size(text: str) -> dict[str, int]:
     official_flash = _OFFICIAL_FLASH_RE.search(text)
     if official_ram:
         metrics["ram_bytes"] = int(official_ram.group(1))
-    if official_flash:
+    if official_flash and (target != "rp2040" or "flash_bytes" not in metrics):
         metrics["flash_bytes"] = int(official_flash.group(1))
     return metrics
 

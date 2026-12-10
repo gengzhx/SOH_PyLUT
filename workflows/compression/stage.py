@@ -98,8 +98,23 @@ def _prepare_finetuned_compact_assets(
     jobs: list[dict[str, Any]] = []
     job_meta: list[tuple[float, Path, Path]] = []
 
+    existing_map = pf_cfg.get("existing_assets") or {}
+
     for ret in retentions:
         tag = f"M{ret:g}"
+        existing_raw = (
+            existing_map.get(tag)
+            or existing_map.get(tag.replace(".", "_"))
+            or existing_map.get(f"{ret:g}")
+            or existing_map.get(str(ret))
+            or existing_map.get(ret)
+        )
+        if existing_raw:
+            existing_path = resolve_path(repository.root, existing_raw)
+            if not existing_path.is_file():
+                raise FileNotFoundError(existing_path)
+            finetuned_assets[ret] = str(existing_path)
+            continue
         init_asset = init_dir / f"{tag}.pt"
         ft_asset = finetuned_dir / f"{tag}.pt"
         if ft_asset.is_file():

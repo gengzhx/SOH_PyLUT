@@ -1,0 +1,22 @@
+# @package _global_
+defaults:
+  - /matrix
+  - _self_
+
+matrix:
+  name: soh_pikan_compression_pareto_tiers
+  output_dir: runs/workflows/compression/matrix
+  job_type: compress
+  config_name: compress
+  fixed_overrides:
+    - compression.device=cpu
+  grids:
+    # 新三档帕累托配置：全部共享 M=12.5% 剪枝微调父模型（含 Float LUT 对照）
+    - compression:
+        retention_percentage: [12.5]
+        resolution: [4]
+        quantization_bit: [null, 8]
+    - compression:
+        retention_percentage: [12.5]
+        resolution: [2]
+        quantization_bit: [null, 8, 4]

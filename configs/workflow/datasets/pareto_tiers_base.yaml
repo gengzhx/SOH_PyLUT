@@ -1,0 +1,38 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+stages:
+  - compression
+  - postcalibration_grid
+  - postcalibration_label_budget
+  - postcalibration_eval
+
+compression:
+  config_name: workflow/soh_compression
+  overrides:
+    - compress.matrix_config=matrix/soh_compression_pareto_tiers
+    - compress.prune_finetune.enabled=true
+    - "evaluation.splits=[val,test]"
+
+postcalibration_grid:
+  config_name: workflow/soh_postcalibration_grid
+  overrides:
+    - "selection.tags=[M12.5_R4_B8,M12.5_R2_B8,M12.5_R2_B4]"
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda
+
+postcalibration_label_budget:
+  config_name: workflow/soh_postcalibration_label_budget
+  overrides:
+    - matrix.config_name=matrix/soh_postcalibration_label_budget_sparse
+    - "selection.tags=[M12.5_R4_B8,M12.5_R2_B8,M12.5_R2_B4]"
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda
+
+postcalibration_eval:
+  config_name: workflow/soh_postcalibration_eval
+  overrides:
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda

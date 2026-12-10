@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - pareto_tiers_base
+  - _self_
+
+workflow:
+  name: xjtu_pareto_tiers_pipeline
+
+dataset: XJTU
+dataset_root: data/processed/xjtu_battery_v002
+source_checkpoint: runs/soh_pikan_preset_pikan_final/20261204T020131741814Z-b79b64a1/checkpoints/best.ckpt
+
+compression:
+  overrides:
+    - compress.matrix_config=matrix/soh_compression_pareto_tiers
+    - compress.prune_finetune.enabled=true
+    - +compress.prune_finetune.existing_assets.M12_5=runs/workflows/datasets/xjtu_tiers_pipeline/20261204T053131338131Z-377bb62e/stages/soh_pikan_compression/20261204T053131373066Z-24acbc6b/prune_finetuned/M12.5.pt
+    - "evaluation.splits=[val,test]"

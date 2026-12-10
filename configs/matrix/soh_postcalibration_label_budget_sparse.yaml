@@ -1,0 +1,21 @@
+# @package _global_
+defaults:
+  - /matrix
+  - _self_
+
+matrix:
+  name: soh_postcalibration_label_budget_sparse
+  output_dir: runs/workflows/postcalibration/label_budget/matrix
+  job_type: train
+  config_name: postcalibration/single_lut
+  fixed_overrides:
+    - data.dataset_root=data/processed/hust_battery_v001
+  grids:
+    # 仅运行 1%-20% 稀疏标签点，100% 与 0% 复用 postcalibration_grid 产出
+    - task:
+        method: [data_only, data_physics]
+      data:
+        label_fraction: [0.01, 0.02, 0.05, 0.10, 0.20]
+        train_battery_count: [null]
+      run:
+        seed: [0, 1, 2]

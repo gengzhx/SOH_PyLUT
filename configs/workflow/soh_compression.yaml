@@ -16,6 +16,7 @@ compress:
     config_name: postcalibration/single_pruned
     seed: 0
     overrides: []
+    existing_assets: {}
 
 evaluation:
   enabled: true

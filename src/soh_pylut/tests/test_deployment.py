@@ -27,7 +27,7 @@ from soh_pylut.deployment.codegen import (
 from soh_pylut.deployment.host_benchmark import benchmark_pytorch_cpu, run_host_benchmark
 from soh_pylut.deployment.loader import load_solution_for_deployment
 from soh_pylut.deployment.protocol import parse_mcu_serial_log, summarize_latency_us
-from soh_pylut.deployment.size import compute_mcu_size_report, parse_model_rodata_from_map
+from soh_pylut.deployment.size import compute_mcu_size_report, parse_model_rodata_from_map, parse_pio_size
 from soh_pylut.deployment.targets import get_target_profile
 from soh_pylut.deployment.wokwi import _redact_sensitive, run_wokwi_simulation
 from soh_pylut.evaluation.deployment import (
@@ -170,6 +170,44 @@ def test_size_report_and_map_parsing(tmp_path: Path):
     )
     assert too_big["deployable"] is False
     assert too_big["reason"] == "flash_capacity_exceeded"
+
+
+def test_rp2040_orphan_section_map_and_pio_size_parsing(tmp_path: Path):
+    # RP2040 孤儿段在 Map 中先输出空行与无缩进输出段，再输出缩进输入段，不能重复累加
+    map_file = tmp_path / "rp2040_firmware.map"
+    map_file.write_text(
+        ".rodata._ZL12SOH_EXPECTED\n"
+        "                0x0000000010013848       0x20\n"
+        " .rodata._ZL12SOH_EXPECTED\n"
+        "                0x0000000010013848       0x20 .pio/build/mcu/src/main.cpp.o\n"
+        "\n"
+        ".rodata.soh_model\n"
+        "                0x0000000010013868    0x4c890\n"
+        " .rodata.soh_model\n"
+        "                0x0000000010013868    0x4c890 .pio/build/mcu/src/main.cpp.o\n",
+        encoding="utf-8",
+    )
+    assert parse_model_rodata_from_map(map_file) == 0x4C890
+
+    rp2040_log = (
+        "RAM:   [==        ]  15.4% (used 41616 bytes from 270336 bytes)\n"
+        "Flash: [          ]   0.2% (used 4262 bytes from 2097152 bytes)\n"
+        "   text    data     bss     dec     hex filename\n"
+        " 406220       0   39684  445904   6cdd0 .pio/build/mcu/firmware.elf\n"
+    )
+    rp_metrics = parse_pio_size(rp2040_log, target="rp2040")
+    assert rp_metrics["flash_bytes"] == 406220
+    assert rp_metrics["ram_bytes"] == 41616
+
+    esp_log = (
+        "RAM:   [=         ]   5.8% (used 19084 bytes from 327680 bytes)\n"
+        "Flash: [=         ]   8.1% (used 593669 bytes from 7340032 bytes)\n"
+        "   text    data     bss     dec     hex filename\n"
+        " 213629  380296  244273  838198   cca36 .pio/build/mcu/firmware.elf\n"
+    )
+    esp_metrics = parse_pio_size(esp_log, target="esp32s3")
+    assert esp_metrics["flash_bytes"] == 593669
+    assert esp_metrics["ram_bytes"] == 19084
 
 
 def test_serial_protocol_and_latency_stats():

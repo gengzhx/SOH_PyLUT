@@ -259,7 +259,7 @@ def build_empty_harness_baseline(
     if proc.returncode != 0:
         raise RuntimeError(f"empty harness build failed for {target}:\n{proc.stdout}\n{proc.stderr}")
 
-    metrics = parse_pio_size(proc.stdout + "\n" + proc.stderr + "\n" + size_text)
+    metrics = parse_pio_size(proc.stdout + "\n" + proc.stderr + "\n" + size_text, target=target)
     baseline = {
         "flash_bytes": int(metrics.get("flash_bytes", 0)),
         "ram_bytes": int(metrics.get("ram_bytes", 0)),
@@ -341,7 +341,7 @@ def build_case_firmware(
     if target == "esp32s3":
         _materialize_esp32_flasher_args(pio_build_dir, case_dir)
 
-    size_metrics = parse_pio_size(build_log + "\n" + size_text)
+    size_metrics = parse_pio_size(build_log + "\n" + size_text, target=target)
     elf_path = case_dir / "firmware.elf"
     map_path = case_dir / "firmware.map"
     capability = audit_fpu_capability(case_dir, profile, elf_path, effective_core)
