@@ -59,6 +59,15 @@ def calibration_physics_loss(
     )
 
 
+def calibration_raw_physics_loss(solution, batch):
+    """基于可见标签子集同电芯相邻观测点的经验差分斜率残差（无 DDMM）。"""
+    count = len(batch["x1"])
+    predictions = solution(torch.cat((batch["x1"], batch["x2"]), dim=0))
+    pred1, pred2 = predictions[:count], predictions[count:]
+    pred_slope = (pred2 - pred1) / batch["dt"]
+    return (pred_slope - batch["target_slope"]).square().mean()
+
+
 def calibration_anchor_loss(solution, anchors, *, target_soh: float = 1.0):
     """每块电池一个固定早期输入，对 SOH 先验计算等权 MSE，不消费测量标签。"""
     return (solution(anchors["x1"]) - target_soh).square().mean()
@@ -80,7 +89,7 @@ class SOHPostCalibrationTask(LightningModule):
         physics_scale: float = 1.0,
     ):
         super().__init__()
-        if method not in ("data_only", "data_physics", "physics_only"):
+        if method not in ("data_only", "data_physics", "data_raw_physics", "physics_only"):
             raise ValueError(f"unsupported training method: {method}")
         if not any(param.requires_grad for param in model.solution_u.parameters()):
             raise ValueError("model.solution_u has no trainable parameters (Float LUT cannot be postcalibrated)")
@@ -110,7 +119,7 @@ class SOHPostCalibrationTask(LightningModule):
         zero = torch.zeros((), device=self.device)
         data = physics = monotonic = anchor = zero
         sizes: list[int] = []
-        if self.method in ("data_only", "data_physics"):
+        if self.method in ("data_only", "data_physics", "data_raw_physics"):
             data, monotonic, _ = calibration_data_loss(self.model.solution_u, batch["data"])
             sizes.append(len(batch["data"]["y1"]))
         if self.method in ("data_physics", "physics_only"):
@@ -121,6 +130,9 @@ class SOHPostCalibrationTask(LightningModule):
                 physics_scale=self.physics_scale,
             )
             sizes.append(len(batch["physics"]["x1"]))
+        if self.method == "data_raw_physics":
+            physics = calibration_raw_physics_loss(self.model.solution_u, batch["raw_physics"])
+            sizes.append(len(batch["raw_physics"]["x1"]))
         if self.method == "physics_only":
             anchor = calibration_anchor_loss(
                 self.model.solution_u, batch["anchor"], target_soh=self.anchor_soh,
@@ -161,7 +173,7 @@ class SOHPostCalibrationTask(LightningModule):
 
     def validation_step(self, batch, batch_idx):
         # 独立池长度可能不同，按各自样本数累加后再求均值。
-        if self.method in ("data_only", "data_physics") and "data" in batch:
+        if self.method in ("data_only", "data_physics", "data_raw_physics") and "data" in batch:
             _, _, statistics = calibration_data_loss(self.model.solution_u, batch["data"])
             for end, (total, count) in enumerate(statistics, start=1):
                 self._accumulate(f"endpoint{end}", total.detach(), count)
@@ -174,6 +186,10 @@ class SOHPostCalibrationTask(LightningModule):
                 physics_scale=self.physics_scale,
             )
             size = len(batch["physics"]["x1"])
+            self._accumulate("physics", loss.detach() * size, size)
+        if self.method == "data_raw_physics" and "raw_physics" in batch:
+            loss = calibration_raw_physics_loss(self.model.solution_u, batch["raw_physics"])
+            size = len(batch["raw_physics"]["x1"])
             self._accumulate("physics", loss.detach() * size, size)
         if self.method == "physics_only" and "anchor" in batch:
             loss = calibration_anchor_loss(

@@ -13,7 +13,7 @@ from torch import Tensor
 
 from soh_pylut.data_build.storage import read_soh_split
 
-SOURCE_FIELDS = ("x1", "x2", "y1", "y2", "cycle_index1", "battery_index")
+SOURCE_FIELDS = ("x1", "x2", "y1", "y2", "cycle_index1", "cycle_index2", "battery_index")
 DATA_FIELDS = ("x1", "x2", "y1", "y2")
 PHYSICS_FIELDS = ("x1", "x2")
 
@@ -90,6 +90,47 @@ def within_battery_permutation(
     return perm
 
 
+def build_raw_physics_view(
+    arrays: Mapping[str, np.ndarray],
+    pair_idx: np.ndarray,
+    *,
+    min_dt: float = 1e-6,
+) -> dict[str, Tensor]:
+    """从当前可见标签子集按同电芯循环序构造相邻观测点对及归一化循环斜率目标（无 DDMM）。"""
+    x = np.concatenate((arrays["x1"][pair_idx], arrays["x2"][pair_idx]), axis=0)
+    y = np.concatenate((arrays["y1"][pair_idx], arrays["y2"][pair_idx]), axis=0)
+    cyc = np.concatenate((arrays["cycle_index1"][pair_idx], arrays["cycle_index2"][pair_idx]), axis=0)
+    bat = np.concatenate((arrays["battery_index"][pair_idx], arrays["battery_index"][pair_idx]), axis=0)
+
+    order = np.lexsort((cyc, bat))
+    bat_s = bat[order]
+    cyc_s = cyc[order]
+    keep = np.ones(len(order), dtype=bool)
+    if len(order) > 1:
+        keep[1:] = (bat_s[1:] != bat_s[:-1]) | (cyc_s[1:] != cyc_s[:-1])
+    uniq = order[keep]
+
+    bat_u = bat[uniq]
+    x_u = x[uniq]
+    y_u = y[uniq]
+    same_bat = bat_u[1:] == bat_u[:-1]
+    x1 = x_u[:-1][same_bat]
+    x2 = x_u[1:][same_bat]
+    y1 = y_u[:-1][same_bat]
+    y2 = y_u[1:][same_bat]
+
+    dt = (x2[:, -1:] - x1[:, -1:]).astype(np.float32, copy=False)
+    valid = dt[:, 0] > min_dt
+    x1, x2, y1, y2, dt = x1[valid], x2[valid], y1[valid], y2[valid], dt[valid]
+    target_slope = ((y2 - y1) / dt).astype(np.float32, copy=False)
+    return {
+        "x1": torch.from_numpy(np.ascontiguousarray(x1)),
+        "x2": torch.from_numpy(np.ascontiguousarray(x2)),
+        "dt": torch.from_numpy(np.ascontiguousarray(dt)),
+        "target_slope": torch.from_numpy(np.ascontiguousarray(target_slope)),
+    }
+
+
 def read_calibration_view(
     root: Path,
     role: str,
@@ -128,5 +169,6 @@ def read_calibration_view(
     if fraction > 0.0:
         pair_idx = sample_pair_indices(len(arrays["x1"]), fraction, seed=seed, role=role)
         pools["data"] = {key: torch.from_numpy(arrays[key][pair_idx]) for key in DATA_FIELDS}
+        pools["raw_physics"] = build_raw_physics_view(arrays, pair_idx)
 
     return pools

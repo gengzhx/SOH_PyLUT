@@ -61,6 +61,8 @@ def infer_physics_condition(item: Mapping[str, Any]) -> str:
     method = str(item.get("method") or "")
     if method in ("data_only", "none", "float_lut"):
         return method
+    if method == "data_raw_physics":
+        return "raw_physics"
     if bool(item.get("shuffle_physics", False)):
         return "shuffled"
     scale = item.get("physics_scale")
@@ -257,7 +259,7 @@ def build_physics_advantage_rows(
     rows: list[dict[str, Any]] = []
     for row in runs:
         method = row.get("method")
-        if method == "data_physics":
+        if method in ("data_physics", "data_raw_physics"):
             key = (
                 row.get("stage"),
                 row.get("source_tag"),

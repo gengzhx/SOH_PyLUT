@@ -520,9 +520,15 @@ def _run_batched_group(
         if method == "data_only":
             train_pools = {"data": train_pools["data"]}
             val_pools = {"data": val_pools["data"]}
+        elif method == "data_raw_physics":
+            train_pools = {"data": train_pools["data"], "raw_physics": train_pools["raw_physics"]}
+            val_pools = {"data": val_pools["data"], "raw_physics": val_pools["raw_physics"]}
         elif method == "physics_only":
             train_pools = {"physics": train_pools["physics"], "anchor": train_pools["anchor"]}
             val_pools = {"physics": val_pools["physics"], "anchor": val_pools["anchor"]}
+        else:
+            train_pools = {"data": train_pools["data"], "physics": train_pools["physics"]}
+            val_pools = {"data": val_pools["data"], "physics": val_pools["physics"]}
         train_datasets.append(CalibrationBatches(train_pools, train_bs, training=True, seed=int(dc["seed"])))
         train_stream_keys.append(tkey)
         val_datasets.append(CalibrationBatches(val_pools, val_bs, training=False, seed=int(dc["seed"])))
@@ -556,7 +562,7 @@ def _run_batched_group(
             zero = torch.zeros(k_cur, device=device, dtype=torch.float32)
             data_loss = physics_loss = monotonic_loss = anchor_loss = zero
 
-            if method in ("data_only", "data_physics"):
+            if method in ("data_only", "data_physics", "data_raw_physics"):
                 db = batch["data"]
                 cnt_d = db["y1"].shape[1]
                 pred = batched_sol(torch.cat((db["x1"], db["x2"]), dim=1))
@@ -565,6 +571,13 @@ def _run_batched_group(
                 err2 = (pred2 - db["y2"]).square()
                 data_loss = 0.5 * (err1.mean(dim=(1, 2)) + err2.mean(dim=(1, 2)))
                 monotonic_loss = torch.relu((pred2 - pred1) * (db["y1"] - db["y2"])).sum(dim=(1, 2))
+
+            if method == "data_raw_physics":
+                rb = batch["raw_physics"]
+                cnt_r = rb["x1"].shape[1]
+                pred_r = batched_sol(torch.cat((rb["x1"], rb["x2"]), dim=1))
+                pred_slope = (pred_r[:, cnt_r:] - pred_r[:, :cnt_r]) / rb["dt"]
+                physics_loss = (pred_slope - rb["target_slope"]).square().mean(dim=(1, 2))
 
             if method in ("data_physics", "physics_only"):
                 pb = batch["physics"]
@@ -646,7 +659,7 @@ def _run_batched_group(
         ep1_cnt = ep2_cnt = phys_cnt = anchor_cnt = 0
 
         for vbatch in val_steps_all:
-            if method in ("data_only", "data_physics") and "data" in vbatch:
+            if method in ("data_only", "data_physics", "data_raw_physics") and "data" in vbatch:
                 with torch.no_grad():
                     db = {fn: fv[active_selector] for fn, fv in vbatch["data"].items()}
                     cnt_d = db["y1"].shape[1]
@@ -656,6 +669,15 @@ def _run_batched_group(
                     ep2_sum += (pred2 - db["y2"]).square().sum(dim=(1, 2))
                     ep1_cnt += cnt_d
                     ep2_cnt += cnt_d
+            if method == "data_raw_physics" and "raw_physics" in vbatch:
+                with torch.no_grad():
+                    rb = {fn: fv[active_selector] for fn, fv in vbatch["raw_physics"].items()}
+                    cnt_r = rb["x1"].shape[1]
+                    pred_r = batched_sol(torch.cat((rb["x1"], rb["x2"]), dim=1))
+                    pred_slope = (pred_r[:, cnt_r:] - pred_r[:, :cnt_r]) / rb["dt"]
+                    batch_phys = (pred_slope - rb["target_slope"]).square().mean(dim=(1, 2))
+                    phys_sum += batch_phys * cnt_r
+                    phys_cnt += cnt_r
             if method in ("data_physics", "physics_only") and "physics" in vbatch:
                 pb = {fn: fv[active_selector] for fn, fv in vbatch["physics"].items()}
                 cnt_p = pb["x1"].shape[1]
@@ -839,7 +861,12 @@ def run_batched_postcalibration_jobs(
             shuffle_physics=bool(dc["shuffle_physics"]),
         )
         data_n = len(t_pools["data"]["x1"]) if "data" in t_pools and method != "physics_only" else 0
-        phys_n = len(t_pools["physics"]["x1"]) if method != "data_only" else 0
+        if method == "data_raw_physics":
+            phys_n = len(t_pools["raw_physics"]["x1"]) if "raw_physics" in t_pools else 0
+        elif method != "data_only":
+            phys_n = len(t_pools["physics"]["x1"])
+        else:
+            phys_n = 0
         anchor_n = len(t_pools["anchor"]["x1"]) if t_pools.get("anchor") is not None else 0
         train_steps = max(
             math.ceil(data_n / train_bs) if data_n else 0,
@@ -887,7 +914,7 @@ def run_batched_postcalibration_jobs(
 
     view_cache: dict[tuple[Any, ...], dict[str, dict[str, Tensor]]] = {}
     dynamics_cache: dict[str, nn.Module] = {}
-    method_order = {"data_only": 0, "data_physics": 1, "physics_only": 2}
+    method_order = {"data_only": 0, "data_raw_physics": 1, "data_physics": 2, "physics_only": 3}
     ordered_groups = sorted(
         groups.items(),
         key=lambda kv: (method_order.get(kv[0][1], 9), kv[1][0]["total_edges"], str(kv[0])),
@@ -911,7 +938,8 @@ def run_batched_postcalibration_jobs(
             total_edges = specs[0]["total_edges"]
             method_g = gkey[1]
             # index_select 消除了 [K, B, A, R] 反向缓冲，显存仅随总边数线性缩放（峰值控在 ~7.5 GB 以避开 WDDM 换页）
-            cost_per_model = max(total_edges, 1) * (1.0 if method_g == "data_only" else 1.5)
+            cost_factor = 1.0 if method_g == "data_only" else (2.0 if method_g == "data_raw_physics" else 1.5)
+            cost_per_model = max(total_edges, 1) * cost_factor
             max_k = max(2, min(36, int(140_000 // cost_per_model)))
             for offset in range(0, len(specs), max_k):
                 chunk = specs[offset : offset + max_k]

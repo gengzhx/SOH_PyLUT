@@ -1,0 +1,21 @@
+# @package _global_
+defaults:
+  - /matrix
+  - _self_
+
+matrix:
+  name: soh_postcalibration_raw_physics_grid_s12
+  output_dir: runs/workflows/postcalibration/raw_physics/matrix
+  job_type: train
+  config_name: postcalibration/single_lut
+  fixed_overrides:
+    - data.dataset_root=data/processed/hust_battery_v001
+  grids:
+    # HUST 105 配置 × [2%, 5%, 100%] × seed=[1, 2]（630 runs）
+    - task:
+        method: [data_raw_physics]
+      data:
+        label_fraction: [0.02, 0.05, 1.0]
+        train_battery_count: [null]
+      run:
+        seed: [1, 2]
