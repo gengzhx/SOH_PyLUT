@@ -1,0 +1,22 @@
+# @package _global_
+defaults:
+  - /matrix
+  - _self_
+
+matrix:
+  name: soh_postcalibration_pareto_battery_budget
+  output_dir: runs/workflows/postcalibration/pareto_battery_budget/matrix
+  job_type: train
+  config_name: postcalibration/single_lut
+  fixed_overrides:
+    - data.dataset_root=data/processed/hust_battery_v001
+  grids:
+    # 仅运行 1/2/3/6 块电芯（3 方法 × 4 电芯数 × 3 seeds = 36 / 档，3 档共 108 / 数据集）；
+    # 全量电芯（null, label_fraction=1.0）复用已有 pareto_tiers_postcalibration 与 raw_physics_ablation 产出
+    - task:
+        method: [data_only, data_raw_physics, data_physics]
+      data:
+        label_fraction: [1.0]
+        train_battery_count: [1, 2, 3, 6]
+      run:
+        seed: [0, 1, 2]

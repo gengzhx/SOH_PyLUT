@@ -28,9 +28,11 @@ def run_evaluate_workflow(
     repository = context if context is not None else require_repository_root()
     output, resolved_cfg = prepare_workflow_dir(cfg, repository, resume_dir)
 
+    tags = (resolved_cfg.get("selection") or {}).get("tags")
     _, baseline_models = load_compression_items(
         resolved_cfg["compression_index"],
         repository,
+        tags=tags,
         include_float=resolved_cfg.get("include_float_lut", True),
     )
 

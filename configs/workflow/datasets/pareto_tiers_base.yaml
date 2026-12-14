@@ -6,6 +6,7 @@ defaults:
 stages:
   - compression
   - postcalibration_grid
+  - postcalibration_battery_budget
   - postcalibration_label_budget
   - postcalibration_eval
 
@@ -20,6 +21,12 @@ postcalibration_grid:
   config_name: workflow/soh_postcalibration_grid
   overrides:
     - "selection.tags=[M12.5_R4_B8,M12.5_R2_B8,M12.5_R2_B4]"
+    - "evaluation.splits=[val,test]"
+    - evaluation.device=cuda
+
+postcalibration_battery_budget:
+  config_name: workflow/soh_postcalibration_pareto_battery_budget
+  overrides:
     - "evaluation.splits=[val,test]"
     - evaluation.device=cuda
 

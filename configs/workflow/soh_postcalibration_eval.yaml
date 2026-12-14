@@ -9,6 +9,9 @@ compression_index: ???         # compressed_models.yaml（提供未校准量化 
 calibrated_indices: []         # 待合并评价的 calibrated_models.yaml 路径列表
 include_float_lut: true
 
+selection:
+  tags: null
+
 evaluation:
   splits: [val, test]
   device: cpu
