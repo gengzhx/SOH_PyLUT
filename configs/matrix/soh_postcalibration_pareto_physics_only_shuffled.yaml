@@ -1,0 +1,25 @@
+# @package _global_
+defaults:
+  - /matrix
+  - _self_
+
+matrix:
+  name: soh_postcalibration_pareto_physics_only_shuffled
+  output_dir: runs/workflows/postcalibration/pareto_physics_only_shuffled/matrix
+  job_type: train
+  config_name: postcalibration/single_lut
+  fixed_overrides:
+    - data.dataset_root=data/processed/hust_battery_v001
+    - task.anchor_soh=1.0
+    - task.anchor_weight=1.0
+  grids:
+    # Pareto 三档 0% physics_only (shuffled)：3 档 × 3 seeds = 9 / 数据集
+    - task:
+        method: [physics_only]
+        physics_scale: [1.0]
+      data:
+        label_fraction: [0.0]
+        train_battery_count: [null]
+        shuffle_physics: [true]
+      run:
+        seed: [0, 1, 2]
